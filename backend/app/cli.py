@@ -1,10 +1,12 @@
 import argparse
 import asyncio
+import json
 
 from rich.console import Console
 from rich.table import Table
 
 from app.config import get_settings
+from app.gpu.benchmark import run_benchmark
 from app.gpu.schemas import CandidateTier
 from app.gpu.service import discover_ranked_offers
 
@@ -19,99 +21,66 @@ def _format_number(value: float | None, suffix: str = "") -> str:
 
 
 def _build_table(title: str, offers) -> Table:
-    table = Table(
-        title=title,
-        show_lines=True,
-        header_style="bold cyan",
-    )
-    table.add_column("#", justify="right", style="dim", no_wrap=True)
-    table.add_column("GPU", style="bold", no_wrap=True)
-    table.add_column("VRAM", justify="right", no_wrap=True)
-    table.add_column("System RAM", justify="right", no_wrap=True)
-    table.add_column("Disk", justify="right", no_wrap=True)
-    table.add_column("USD / hr", justify="right", style="green", no_wrap=True)
-    table.add_column("24/7 est. / mo", justify="right", no_wrap=True)
-    table.add_column("Reliability", justify="right", no_wrap=True)
-    table.add_column("Benchmark", justify="center", no_wrap=True)
-
+    table = Table(title=title, show_lines=True, header_style="bold cyan")
+    for name, justify in [
+        ("#", "right"), ("GPU", "left"), ("VRAM", "right"),
+        ("System RAM", "right"), ("Disk", "right"), ("USD / hr", "right"),
+        ("24/7 est. / mo", "right"), ("Reliability", "right"), ("Benchmark", "center")
+    ]:
+        table.add_column(name, justify=justify, no_wrap=True)
     for index, ranked in enumerate(offers, start=1):
         offer = ranked.offer
-        monthly = ranked.estimated_hourly_cost_usd * 730
-        reliability = (
-            _format_number(offer.reliability * 100, "%")
-            if offer.reliability is not None
-            else "—"
-        )
-        benchmark = (
-            "[green]Approved[/green]"
-            if ranked.eligible_for_production
-            else "[yellow]Required[/yellow]"
-            if ranked.tier == CandidateTier.PRODUCTION_SCREENING
-            else "[dim]Not tested[/dim]"
-        )
+        reliability = _format_number(offer.reliability * 100, "%") if offer.reliability is not None else "—"
+        benchmark = "[green]Approved[/green]" if ranked.eligible_for_production else "[yellow]Required[/yellow]" if ranked.tier == CandidateTier.PRODUCTION_SCREENING else "[dim]Not tested[/dim]"
         table.add_row(
-            str(index),
-            offer.gpu_name,
-            _format_number(offer.gpu_vram_gb, " GB"),
-            _format_number(offer.system_ram_gb, " GB"),
-            _format_number(offer.disk_gb, " GB"),
+            str(index), offer.gpu_name, _format_number(offer.gpu_vram_gb, " GB"),
+            _format_number(offer.system_ram_gb, " GB"), _format_number(offer.disk_gb, " GB"),
             f"${ranked.estimated_hourly_cost_usd:.3f}",
-            f"${monthly:,.2f}",
-            reliability,
-            benchmark,
+            f"${ranked.estimated_hourly_cost_usd * 730:,.2f}", reliability, benchmark,
         )
     return table
 
 
 async def _offers(limit: int) -> None:
     offers = await discover_ranked_offers(get_settings(), limit=limit)
-
     if not offers:
         console.print("[yellow]No GPU offers matched the current search filters.[/yellow]")
         return
-
-    production_candidates = [
-        item for item in offers if item.tier == CandidateTier.PRODUCTION_SCREENING
-    ]
-    experimental = [
-        item for item in offers if item.tier == CandidateTier.EXPERIMENTAL
-    ]
-    rejected_count = sum(1 for item in offers if item.tier == CandidateTier.REJECTED)
-    approved_count = sum(1 for item in offers if item.eligible_for_production)
-
-    console.print(
-        "[bold]Vast.ai GPU offer screening[/bold]\n"
-        "[dim]Production candidates meet the configured hardware and price screening "
-        "targets, but still require a matching LTX-2.5 benchmark approval. "
-        "Experimental offers are shown separately for testing.[/dim]\n"
-    )
-
-    if production_candidates:
-        console.print(
-            _build_table(
-                f"Production candidates ({len(production_candidates)})",
-                production_candidates,
-            )
-        )
+    production = [item for item in offers if item.tier == CandidateTier.PRODUCTION_SCREENING]
+    experimental = [item for item in offers if item.tier == CandidateTier.EXPERIMENTAL]
+    rejected = sum(1 for item in offers if item.tier == CandidateTier.REJECTED)
+    console.print("[bold]Vast.ai GPU offer screening[/bold]\n[dim]Production candidates still require a matching LTX benchmark approval.[/dim]\n")
+    if production:
+        console.print(_build_table(f"Production candidates ({len(production)})", production))
     else:
-        console.print("[yellow]No production candidates matched the current criteria.[/yellow]")
-
+        console.print("[yellow]No production candidates matched.[/yellow]")
     if experimental:
         console.print()
         console.print(_build_table(f"Experimental GPUs ({len(experimental)})", experimental))
+    console.print(f"\nSummary | {len(offers)} offers | {len(production)} production candidates | {len(experimental)} experimental | {rejected} rejected")
+    console.print("[dim]Monthly figures are 24/7 estimates. Rental actions are not performed by this command.[/dim]")
 
-    console.print(
-        "\n[bold]Summary[/bold] "
-        f"| {len(offers)} offers shown"
-        f" | {len(production_candidates)} production candidates"
-        f" | {len(experimental)} experimental"
-        f" | {rejected_count} rejected"
-        f" | {approved_count} benchmark-approved"
-    )
-    console.print(
-        "[dim]24/7 monthly estimate assumes 730 hours; actual batch cost depends on "
-        "runtime. GPU rental actions remain disabled.[/dim]"
-    )
+
+async def _benchmark(args) -> None:
+    settings = get_settings()
+    workflow_path = args.workflow or settings.benchmark_workflow_path
+    if not args.execute:
+        console.print("[yellow]DRY RUN — no GPU will be rented.[/yellow]")
+        console.print(f"Offer ID: {args.offer_id}")
+        console.print(f"Workflow: {workflow_path}")
+        console.print(f"Maximum test runtime: {settings.benchmark_max_runtime_minutes} minutes")
+        console.print(f"Maximum estimated spend: ${settings.benchmark_max_spend_usd:.2f}")
+        console.print("Use --execute to request a paid benchmark run.")
+        return
+    if not args.confirm:
+        console.print("[red]Paid execution blocked. Add --confirm after reviewing the cost limits.[/red]")
+        return
+    try:
+        result = await run_benchmark(settings, offer_id=args.offer_id, workflow_path=workflow_path)
+        console.print_json(json.dumps(result, indent=2))
+    except Exception as exc:
+        console.print(f"[bold red]Benchmark failed:[/bold red] {exc}")
+        raise
 
 
 def main() -> None:
@@ -119,9 +88,16 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     offers = commands.add_parser("offers", help="Search and rank GPU offers (read-only)")
     offers.add_argument("--limit", type=int, default=100)
+    benchmark = commands.add_parser("benchmark", help="Run a controlled LTX benchmark on a temporary Vast.ai GPU")
+    benchmark.add_argument("--offer-id", type=int, required=True)
+    benchmark.add_argument("--workflow", type=str, default="")
+    benchmark.add_argument("--execute", action="store_true", help="Enable paid execution (otherwise dry-run)")
+    benchmark.add_argument("--confirm", action="store_true", help="Explicitly confirm the paid benchmark")
     args = parser.parse_args()
     if args.command == "offers":
         asyncio.run(_offers(args.limit))
+    elif args.command == "benchmark":
+        asyncio.run(_benchmark(args))
 
 
 if __name__ == "__main__":
