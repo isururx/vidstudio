@@ -2,17 +2,23 @@ from pathlib import Path
 
 import pytest
 
-from app.gpu.session_manager import BatchJob, GpuSessionManager
+from app.gpu.session_manager import BatchJob, GpuSessionManager, SessionLifecycleError
 
 
 class FakeVast:
-    def __init__(self):
+    def __init__(self, status="running"):
         self.created = []
         self.destroyed = []
+        self.status = status
+        self.instance_lookups = []
 
     async def create_instance(self, offer_id, **kwargs):
         self.created.append((offer_id, kwargs))
         return 456
+
+    async def get_instance(self, instance_id):
+        self.instance_lookups.append(instance_id)
+        return {"actual_status": self.status}
 
     async def destroy_instance(self, instance_id):
         self.destroyed.append(instance_id)
@@ -116,3 +122,72 @@ async def test_duplicate_job_ids_are_rejected_before_rental(tmp_path):
             verified_uploader=unused_uploader,
         )
     assert client.created == []
+
+
+@pytest.mark.asyncio
+async def test_resume_reuses_original_gpu_and_skips_verified_jobs(tmp_path):
+    client = FakeVast()
+    manager = GpuSessionManager(client=client, database_path=tmp_path / "state.sqlite")
+    job_a = BatchJob("job-a", "science", {"prompt": "A"})
+    job_b = BatchJob("job-b", "babies", {"prompt": "B"})
+    calls = []
+
+    async def runner(instance_id, job):
+        calls.append((instance_id, job.job_id))
+        return [Path(f"{job.job_id}.mp4")]
+
+    async def failing_uploader(job, path):
+        if job.job_id == "job-b":
+            return {"verified": False}
+        return {"verified": True, "key": f"{job.job_id}.mp4"}
+
+    with pytest.raises(SessionLifecycleError, match="not verified"):
+        await manager.run_batch(
+            batch_id="batch-resume", offer_id=88, jobs=[job_a, job_b], disk_gb=150,
+            template_hash="template", port=8188, runner=runner,
+            verified_uploader=failing_uploader,
+        )
+
+    async def good_uploader(job, path):
+        return {"verified": True, "key": f"{job.job_id}.mp4"}
+
+    result = await manager.run_batch(
+        batch_id="batch-resume", offer_id=88, jobs=[job_a, job_b], disk_gb=150,
+        template_hash="template", port=8188, runner=runner,
+        verified_uploader=good_uploader,
+    )
+
+    assert len(client.created) == 1
+    assert client.instance_lookups == [456]
+    assert calls == [(456, "job-a"), (456, "job-b"), (456, "job-b")]
+    assert client.destroyed == [456]
+    assert result["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_resume_blocks_when_original_gpu_is_not_running(tmp_path):
+    client = FakeVast(status="stopped")
+    manager = GpuSessionManager(client=client, database_path=tmp_path / "state.sqlite")
+    job = BatchJob("job-a", "science", {})
+
+    async def runner(instance_id, job):
+        return [Path("result.mp4")]
+
+    async def uploader(job, path):
+        return {"verified": False}
+
+    with pytest.raises(SessionLifecycleError, match="No replacement GPU was rented"):
+        await manager.run_batch(
+            batch_id="batch-stopped", offer_id=88, jobs=[job], disk_gb=150,
+            template_hash="template", port=8188, runner=runner,
+            verified_uploader=uploader,
+        )
+        await manager.run_batch(
+            batch_id="batch-stopped", offer_id=88, jobs=[job], disk_gb=150,
+            template_hash="template", port=8188, runner=runner,
+            verified_uploader=uploader,
+        )
+
+    assert len(client.created) == 1
+    assert client.destroyed == []
+    assert manager.get_batch("batch-stopped")["status"] == "recovery_blocked"
