@@ -2,20 +2,6 @@
 
 Personal AI video-generation studio using React/Vite, FastAPI, Vast.ai, ComfyUI and LTX-2.5.
 
-## Current milestone
-
-- Read-only Vast.ai marketplace discovery and cost-aware GPU candidate ranking.
-- Guarded automated benchmark runner: provisions one temporary Vast.ai instance, waits for a preconfigured ComfyUI service, submits a ComfyUI API workflow, records benchmark metrics in SQLite, and attempts instance destruction in a finally cleanup block.
-- GPU rental is never triggered by the offers command. Benchmark execution is dry-run unless both --execute and --confirm are supplied.
-
-## GPU policy
-
-- Capability before price; reject incompatible offers regardless of cost.
-- Use 32 GB VRAM as a conservative initial production screening target.
-- RTX 3090/4090 (24 GB) and smaller cards remain experimental until the exact optimized workflow passes benchmarking.
-- Production selection requires an explicit matching benchmark approval.
-- USD 15/month is a hard ceiling, not a spending target.
-
 ## Backend setup (Windows PowerShell)
 
     cd backend
@@ -25,80 +11,71 @@ Personal AI video-generation studio using React/Vite, FastAPI, Vast.ai, ComfyUI 
     pip install -r requirements.txt
     Copy-Item .env.example .env
 
-Put your Vast.ai API key and Cloudflare R2 credentials in backend/.env. Never commit .env or share credentials.
+Configure Vast.ai, Cloudflare R2 and Redis values in `backend/.env`. Never commit the real file or share credentials.
 
-    python -m app.cli offers --limit 50
-    python -m pytest
+Start Redis locally (Docker required):
+
+    docker run --name vidstudio-redis -p 6379:6379 -d redis:7-alpine
+
+Start the API in one terminal:
+
     uvicorn app.main:app --reload --port 8000
 
-## Automated GPU benchmark setup
+Start the Celery worker in a second terminal, from `backend/`:
 
-The benchmark runner does not guess how to install LTX-2.5. Configure a Vast.ai template (recommended) or Docker image that already contains:
+    celery -A app.worker.celery_app:celery_app worker --loglevel=INFO --pool=solo
 
-- ComfyUI running on 0.0.0.0:8188
-- The exact LTX-2.5 model files and required ComfyUI custom nodes
-- A compatible Python/PyTorch/CUDA environment
-- Container port 8188 exposed
+The solo pool is a straightforward Windows development option. For production, run the worker on Linux with a process pool and a managed Redis service.
 
-Set BENCHMARK_TEMPLATE_HASH in .env. Export a ComfyUI API-format workflow JSON (not the regular UI workflow) to workflows/ltx_benchmark_api.json. Use a small, repeatable test with known resolution, duration, FPS and output settings.
+## Production batch API
 
-First run a dry-run (does not rent anything):
+Submit a batch with `POST /api/jobs/batches`:
 
-    python -m app.cli benchmark --offer-id 12345
+    {
+      "batch_id": "batch-001",
+      "offer_id": 12345,
+      "jobs": [
+        {
+          "job_id": "science-001",
+          "page_id": "science",
+          "payload": {
+            "workflow": {}
+          }
+        }
+      ]
+    }
 
-Only after checking the selected offer, template and spend limits, explicitly enable paid execution:
+The workflow value must be a valid ComfyUI API-format workflow. Check progress with `GET /api/jobs/batches/batch-001`.
 
-    python -m app.cli benchmark --offer-id 12345 --execute --confirm
+Redis SET-NX submission keys prevent duplicate API submissions for the same batch ID for seven days. Celery uses late acknowledgements, one prefetched task, and worker-loss rejection. GPU session state remains in SQLite; Redis is the queue/result backend.
 
-Safety limits are configured with BENCHMARK_HOURLY_CAP_USD, BENCHMARK_MAX_SPEND_USD, and BENCHMARK_MAX_RUNTIME_MINUTES. The runner checks the offer is still available, limits projected workflow cost, polls the instance and ComfyUI, and attempts to destroy the instance after success or failure. If cleanup fails, inspect the Vast.ai console immediately. Cost estimates use advertised hourly rate and elapsed time; provider disk/network charges may differ.
+## GPU and storage safety
 
-Results are stored locally at backend/data/benchmarks.sqlite3. The current runner does not upload benchmark output videos to R2 or automatically approve production GPUs.
+- One rented GPU is reused across all jobs in a batch.
+- The selected offer is rechecked against the live marketplace and configured hourly, VRAM, RAM and disk limits.
+- Outputs are uploaded to Cloudflare R2 and verified by object size and SHA-256 metadata.
+- The GPU is destroyed only after all outputs have verified successfully.
+- Generation, download, upload or verification failures preserve the instance ID and do not trigger automatic GPU destruction.
 
-## Ephemeral Hugging Face model downloads
+**Important recovery limitation:** automatic Celery retries are disabled. The current SQLite session manager rejects an existing batch ID and cannot resume a partially completed batch. If a worker dies after a GPU is provisioned, inspect the batch record and Vast.ai instance before taking action. Do not resubmit the same batch or destroy the instance until its outputs are accounted for. A dedicated resume/reconciliation implementation is the next safety milestone.
 
-Production GPU sessions will download only the selected model profile directly into the temporary ComfyUI instance. The model files are not stored in a persistent cloud volume.
+Redis is not the durable source of GPU lifecycle truth; the SQLite session database is. Back up that database and keep it on persistent storage shared by the API and worker. Do not run multiple workers against separate local copies.
 
-Install the backend requirements, then run this command on the GPU instance (or from an environment that can access its ComfyUI filesystem):
+## Tests
 
-    python -m app.cli bootstrap-models --comfyui-dir /workspace/ComfyUI --profile video
+Run from `backend/`:
 
-Profiles:
-- `video`: LTX transformer, Gemma 12B text encoder and video VAE.
-- `video_audio`: video profile plus the LTX audio VAE.
-- `video_enhanced`: video profile plus the latent spatial upscaler.
+    python -m pytest -q
 
-Optional prompt enhancement model:
+Tests must use mocked Vast.ai, ComfyUI and R2 dependencies. Do not rent a real GPU during development.
 
-    python -m app.cli bootstrap-models --comfyui-dir /workspace/ComfyUI --profile video --include-gemma-e2b
+## GPU budget
 
-Set `HF_TOKEN` in the GPU instance environment only if the selected repository requires authentication. Do not put tokens in command-line arguments, source control or logs. The downloader uses Hugging Face Hub's local download cache and can be rerun to reuse completed files. A successful download only confirms that files exist; the chosen ComfyUI workflow must still be tested against the exact model filenames and custom-node versions.
-
-This is the first model-bootstrap slice, not yet the complete production lifecycle. The next stage must provision the GPU, run this bootstrap inside the instance, execute queued workflows, transfer and verify outputs, and only then destroy the instance.
-
-## Production GPU batch pipeline
-
-The production composition layer connects the existing Vast.ai, ComfyUI, media-download, Cloudflare R2 and GPU session components.
-
-- A batch reuses one rented Vast.ai instance for all jobs.
-- The selected offer is rechecked against the live verified/rentable marketplace and configured hourly price, VRAM, RAM and disk limits before rental.
-- ComfyUI readiness is checked before a job workflow is submitted.
-- Video/GIF outputs are downloaded from ComfyUI and uploaded to Cloudflare R2.
-- The existing R2 uploader verifies remote object size and SHA-256 metadata.
-- The session manager destroys the GPU only after every output in the batch reports verified.
-- Generation, download, upload or verification failures leave the instance ID persisted for manual recovery; the GPU is not automatically destroyed.
-
-Configure the production values in `backend/.env` using `backend/.env.example`. Set either `GPU_TEMPLATE_HASH` or `GPU_IMAGE`, and configure the four `R2_*` values. A ComfyUI/LTX-2.5-ready Vast template is required; this orchestrator does not install models or custom nodes on an arbitrary image.
-
-The orchestrator is currently an application-level composition function, not yet a Celery/Redis queue worker. Automatic resume/retry of a failed batch and production queue integration are separate follow-up work. No GPU is rented by importing or configuring the orchestrator; a rental occurs only when its batch method is explicitly called.
+The configured hourly cap is a per-offer guard, not a monthly spend ledger. The USD 15 monthly budget is not yet enforced across all GPU sessions. Do not treat the current queue as a hard monthly budget control.
 
 ## Architecture
 
-- frontend/: React + Vite dashboard (planned)
-- backend/: FastAPI and GPU orchestration
-- backend/app/gpu/: Vast.ai client, candidate classification, ranking and benchmark runner
-- backend/tests/: unit tests
-- docs/: architecture and benchmark policy
-
-## Safety
-
-Offer discovery is read-only. Benchmark rental requires explicit --execute --confirm, configured price/runtime/spend caps and a preconfigured ComfyUI/LTX template. Instance destruction is permanent and removes its local data.
+- `frontend/`: React + Vite dashboard
+- `backend/`: FastAPI API and GPU orchestration
+- `backend/app/worker/`: Celery worker tasks
+- `backend/app/gpu/`: Vast.ai, ComfyUI, media output, R2 and session lifecycle
