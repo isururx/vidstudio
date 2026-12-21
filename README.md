@@ -25,7 +25,7 @@ Personal AI video-generation studio using React/Vite, FastAPI, Vast.ai, ComfyUI 
     pip install -r requirements.txt
     Copy-Item .env.example .env
 
-Put your Vast.ai API key in backend/.env. Never commit .env or share the key.
+Put your Vast.ai API key and Cloudflare R2 credentials in backend/.env. Never commit .env or share credentials.
 
     python -m app.cli offers --limit 50
     python -m pytest

@@ -99,6 +99,25 @@ async def _benchmark(args) -> None:
         raise
 
 
+def _upload_r2(args) -> None:
+    settings = get_settings()
+    try:
+        result = upload_file_to_r2(
+            file_path=args.file,
+            page_id=args.page_id,
+            job_id=args.job_id,
+            account_id=settings.r2_account_id,
+            access_key_id=settings.r2_access_key_id.get_secret_value(),
+            secret_access_key=settings.r2_secret_access_key.get_secret_value(),
+            bucket=settings.r2_bucket,
+        )
+    except R2StorageError as exc:
+        console.print(f"[bold red]R2 upload failed:[/bold red] {exc}")
+        raise
+    console.print("[green]Upload completed.[/green]")
+    console.print_json(json.dumps(result, indent=2))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="VidStudio command line")
     commands = parser.add_subparsers(dest="command", required=True)
