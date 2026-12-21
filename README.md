@@ -54,6 +54,27 @@ Safety limits are configured with BENCHMARK_HOURLY_CAP_USD, BENCHMARK_MAX_SPEND_
 
 Results are stored locally at backend/data/benchmarks.sqlite3. The current runner does not upload benchmark output videos to R2 or automatically approve production GPUs.
 
+## Ephemeral Hugging Face model downloads
+
+Production GPU sessions will download only the selected model profile directly into the temporary ComfyUI instance. The model files are not stored in a persistent cloud volume.
+
+Install the backend requirements, then run this command on the GPU instance (or from an environment that can access its ComfyUI filesystem):
+
+    python -m app.cli bootstrap-models --comfyui-dir /workspace/ComfyUI --profile video
+
+Profiles:
+- `video`: LTX transformer, Gemma 12B text encoder and video VAE.
+- `video_audio`: video profile plus the LTX audio VAE.
+- `video_enhanced`: video profile plus the latent spatial upscaler.
+
+Optional prompt enhancement model:
+
+    python -m app.cli bootstrap-models --comfyui-dir /workspace/ComfyUI --profile video --include-gemma-e2b
+
+Set `HF_TOKEN` in the GPU instance environment only if the selected repository requires authentication. Do not put tokens in command-line arguments, source control or logs. The downloader uses Hugging Face Hub's local download cache and can be rerun to reuse completed files. A successful download only confirms that files exist; the chosen ComfyUI workflow must still be tested against the exact model filenames and custom-node versions.
+
+This is the first model-bootstrap slice, not yet the complete production lifecycle. The next stage must provision the GPU, run this bootstrap inside the instance, execute queued workflows, transfer and verify outputs, and only then destroy the instance.
+
 ## Architecture
 
 - frontend/: React + Vite dashboard (planned)
