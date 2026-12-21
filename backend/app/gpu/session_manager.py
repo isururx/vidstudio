@@ -174,7 +174,7 @@ class GpuSessionManager:
         ))
         try:
             done, _ = await asyncio.wait(
-                {heartbeat_task, work_task}, return_when=asyncio.FIRST_EXCEPTION
+                {heartbeat_task, work_task}, return_when=asyncio.FIRST_COMPLETED
             )
             if heartbeat_task in done:
                 error = heartbeat_task.exception()
