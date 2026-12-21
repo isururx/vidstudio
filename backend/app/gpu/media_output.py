@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 import httpx
 
@@ -129,3 +128,29 @@ async def upload_media_to_r2(
         secret_access_key=secret_access_key,
         bucket=bucket,
     )
+
+
+async def execute_workflow_and_download(
+    *,
+    comfyui_client: Any,
+    workflow: dict[str, Any],
+    output_dir: str | Path,
+    download_max_bytes: int = 2 * 1024 * 1024 * 1024,
+) -> list[Path]:
+    """Submit a workflow, wait for success, then download all generated video/gif files."""
+    prompt_id = await comfyui_client.submit_workflow(workflow)
+    completed = await comfyui_client.wait_for_completion(prompt_id)
+    descriptors = [
+        item for item in extract_media_outputs(completed.get("outputs", {}))
+        if item["kind"] in {"videos", "gifs"}
+    ]
+    if not descriptors:
+        raise ComfyUIError(f"Workflow {prompt_id} completed without video or GIF outputs.")
+
+    downloader = ComfyUIMediaDownloader(
+        comfyui_client.base_url, max_bytes=download_max_bytes
+    )
+    paths: list[Path] = []
+    for descriptor in descriptors:
+        paths.append(await downloader.download(descriptor, output_dir))
+    return paths
