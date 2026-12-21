@@ -52,22 +52,26 @@ class GpuProductionOrchestrator:
             raise ProductionOrchestratorError("Configure GPU_TEMPLATE_HASH or GPU_IMAGE.")
         if cfg.gpu_hourly_rate_cap_usd <= 0:
             raise ProductionOrchestratorError("GPU hourly rate cap must be greater than zero.")
-        offers = await self.vast_client.search_offers(limit=500)
-        selected_offer = next((offer for offer in offers if offer.offer_id == offer_id), None)
-        if selected_offer is None:
-            raise ProductionOrchestratorError(
-                f"Vast.ai offer {offer_id} is not currently listed as verified and rentable."
-            )
-        if selected_offer.dph_total > cfg.gpu_hourly_rate_cap_usd:
-            raise ProductionOrchestratorError(
-                f"Offer {offer_id} exceeds the configured GPU hourly rate cap."
-            )
-        if selected_offer.gpu_vram_gb < cfg.min_production_vram_gb:
-            raise ProductionOrchestratorError("Selected GPU does not meet minimum VRAM requirements.")
-        if selected_offer.system_ram_gb < cfg.min_system_ram_gb:
-            raise ProductionOrchestratorError("Selected host does not meet minimum system RAM requirements.")
-        if selected_offer.disk_gb < cfg.gpu_disk_gb:
-            raise ProductionOrchestratorError("Selected offer does not meet the configured disk requirement.")
+        # A persisted batch must resume against its original instance. Requiring
+        # its old offer to remain listed would incorrectly block safe recovery.
+        existing_batch = self.session_manager.get_batch(batch_id)
+        if existing_batch is None:
+            offers = await self.vast_client.search_offers(limit=500)
+            selected_offer = next((offer for offer in offers if offer.offer_id == offer_id), None)
+            if selected_offer is None:
+                raise ProductionOrchestratorError(
+                    f"Vast.ai offer {offer_id} is not currently listed as verified and rentable."
+                )
+            if selected_offer.dph_total > cfg.gpu_hourly_rate_cap_usd:
+                raise ProductionOrchestratorError(
+                    f"Offer {offer_id} exceeds the configured GPU hourly rate cap."
+                )
+            if selected_offer.gpu_vram_gb < cfg.min_production_vram_gb:
+                raise ProductionOrchestratorError("Selected GPU does not meet minimum VRAM requirements.")
+            if selected_offer.system_ram_gb < cfg.min_system_ram_gb:
+                raise ProductionOrchestratorError("Selected host does not meet minimum system RAM requirements.")
+            if selected_offer.disk_gb < cfg.gpu_disk_gb:
+                raise ProductionOrchestratorError("Selected offer does not meet the configured disk requirement.")
 
         instance_cache: dict[str, Any] = {}
         output_dir = self.output_root / batch_id
@@ -143,7 +147,7 @@ def build_orchestrator(settings: Settings | None = None) -> GpuProductionOrchest
 
 async def run_batch_from_json(
     *, batch_id: str, offer_id: int, jobs_json: str,
-    settings: Settings | None = None,
+    settings: Settings | None = None, lease_owner: str | None = None,
 ) -> dict[str, Any]:
     """Convenience entry point for a future queue worker; accepts JSON job payloads."""
     try:
@@ -161,5 +165,5 @@ async def run_batch_from_json(
         for item in raw_jobs
     ]
     return await build_orchestrator(settings).run_batch(
-        batch_id=batch_id, offer_id=offer_id, jobs=jobs
+        batch_id=batch_id, offer_id=offer_id, jobs=jobs, lease_owner=lease_owner
     )

@@ -43,8 +43,12 @@ class FakeVast:
 
 
 class FakeManager:
-    def __init__(self):
+    def __init__(self, existing=None):
         self.kwargs = None
+        self.existing = existing
+
+    def get_batch(self, batch_id):
+        return self.existing
 
     async def run_batch(self, **kwargs):
         self.kwargs = kwargs
@@ -143,4 +147,27 @@ async def test_orchestrator_rejects_unconfigured_r2_before_offer_search(tmp_path
             batch_id="batch-3", offer_id=77,
             jobs=[BatchJob("job-3", "science", {"workflow": {"1": {}}})],
         )
+    assert vast.searched == 0
+
+
+@pytest.mark.asyncio
+async def test_existing_batch_skips_current_offer_discovery(tmp_path):
+    # Recovery must use the persisted original instance even if its offer is
+    # no longer listed in the live market search response.
+    class EmptyOfferVast(FakeVast):
+        async def search_offers(self, limit=100):
+            self.searched += 1
+            return []
+
+    vast = EmptyOfferVast()
+    manager = FakeManager(existing={"batch_id": "batch-old", "status": "failed_retryable"})
+    orchestrator = GpuProductionOrchestrator(
+        settings=settings(), vast_client=vast, session_manager=manager,
+        output_root=tmp_path,
+    )
+    result = await orchestrator.run_batch(
+        batch_id="batch-old", offer_id=77,
+        jobs=[BatchJob("job-old", "science", {"workflow": {"1": {"class_type": "SaveVideo"}}})],
+    )
+    assert result["status"] == "completed"
     assert vast.searched == 0
