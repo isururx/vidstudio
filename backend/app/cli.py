@@ -5,6 +5,7 @@ from rich.console import Console
 from rich.table import Table
 
 from app.config import get_settings
+from app.gpu.schemas import CandidateTier
 from app.gpu.service import discover_ranked_offers
 
 
@@ -17,37 +18,37 @@ def _format_number(value: float | None, suffix: str = "") -> str:
     return f"{value:,.1f}{suffix}"
 
 
-async def _offers(limit: int) -> None:
-    offers = await discover_ranked_offers(get_settings(), limit=limit)
-
-    if not offers:
-        console.print("[yellow]No GPU offers matched the current search filters.[/yellow]")
-        return
-
+def _build_table(title: str, offers) -> Table:
     table = Table(
-        title="Vast.ai GPU Offers",
-        caption="24/7 monthly estimate assumes 730 hours. It is not a prediction of your batch-generation cost.",
+        title=title,
         show_lines=True,
         header_style="bold cyan",
     )
     table.add_column("#", justify="right", style="dim", no_wrap=True)
-    table.add_column("GPU", style="bold")
-    table.add_column("VRAM", justify="right")
-    table.add_column("System RAM", justify="right")
-    table.add_column("Disk", justify="right")
-    table.add_column("USD / hr", justify="right", style="green")
-    table.add_column("24/7 est. / mo", justify="right")
-    table.add_column("Reliability", justify="right")
-    table.add_column("Tier")
-    table.add_column("Production", justify="center")
+    table.add_column("GPU", style="bold", no_wrap=True)
+    table.add_column("VRAM", justify="right", no_wrap=True)
+    table.add_column("System RAM", justify="right", no_wrap=True)
+    table.add_column("Disk", justify="right", no_wrap=True)
+    table.add_column("USD / hr", justify="right", style="green", no_wrap=True)
+    table.add_column("24/7 est. / mo", justify="right", no_wrap=True)
+    table.add_column("Reliability", justify="right", no_wrap=True)
+    table.add_column("Benchmark", justify="center", no_wrap=True)
 
     for index, ranked in enumerate(offers, start=1):
         offer = ranked.offer
         monthly = ranked.estimated_hourly_cost_usd * 730
-        tier = ranked.tier.value.replace("_", " ").title()
-        production = "[green]YES[/green]" if ranked.eligible_for_production else "[yellow]No[/yellow]"
-        reliability = _format_number(offer.reliability * 100, "%") if offer.reliability is not None else "—"
-
+        reliability = (
+            _format_number(offer.reliability * 100, "%")
+            if offer.reliability is not None
+            else "—"
+        )
+        benchmark = (
+            "[green]Approved[/green]"
+            if ranked.eligible_for_production
+            else "[yellow]Required[/yellow]"
+            if ranked.tier == CandidateTier.PRODUCTION_SCREENING
+            else "[dim]Not tested[/dim]"
+        )
         table.add_row(
             str(index),
             offer.gpu_name,
@@ -57,16 +58,59 @@ async def _offers(limit: int) -> None:
             f"${ranked.estimated_hourly_cost_usd:.3f}",
             f"${monthly:,.2f}",
             reliability,
-            tier,
-            production,
+            benchmark,
         )
+    return table
 
-    console.print(table)
-    eligible_count = sum(1 for item in offers if item.eligible_for_production)
+
+async def _offers(limit: int) -> None:
+    offers = await discover_ranked_offers(get_settings(), limit=limit)
+
+    if not offers:
+        console.print("[yellow]No GPU offers matched the current search filters.[/yellow]")
+        return
+
+    production_candidates = [
+        item for item in offers if item.tier == CandidateTier.PRODUCTION_SCREENING
+    ]
+    experimental = [
+        item for item in offers if item.tier == CandidateTier.EXPERIMENTAL
+    ]
+    rejected_count = sum(1 for item in offers if item.tier == CandidateTier.REJECTED)
+    approved_count = sum(1 for item in offers if item.eligible_for_production)
+
     console.print(
-        f"\n[bold]{len(offers)}[/bold] offers displayed | "
-        f"[green]{eligible_count} production-approved[/green] | "
-        "GPU rental actions are [bold red]disabled[/bold red]."
+        "[bold]Vast.ai GPU offer screening[/bold]\n"
+        "[dim]Production candidates meet the configured hardware and price screening "
+        "targets, but still require a matching LTX-2.5 benchmark approval. "
+        "Experimental offers are shown separately for testing.[/dim]\n"
+    )
+
+    if production_candidates:
+        console.print(
+            _build_table(
+                f"Production candidates ({len(production_candidates)})",
+                production_candidates,
+            )
+        )
+    else:
+        console.print("[yellow]No production candidates matched the current criteria.[/yellow]")
+
+    if experimental:
+        console.print()
+        console.print(_build_table(f"Experimental GPUs ({len(experimental)})", experimental))
+
+    console.print(
+        "\n[bold]Summary[/bold] "
+        f"| {len(offers)} offers shown"
+        f" | {len(production_candidates)} production candidates"
+        f" | {len(experimental)} experimental"
+        f" | {rejected_count} rejected"
+        f" | {approved_count} benchmark-approved"
+    )
+    console.print(
+        "[dim]24/7 monthly estimate assumes 730 hours; actual batch cost depends on "
+        "runtime. GPU rental actions remain disabled.[/dim]"
     )
 
 
