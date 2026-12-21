@@ -9,7 +9,7 @@ def test_download_model_profile_uses_expected_comfyui_directories(tmp_path, monk
     (tmp_path / "main.py").write_text("# ComfyUI", encoding="utf-8")
     calls = []
 
-    def fake_download(*, repo_id, filename, token, local_dir):
+    def fake_download(*, repo_id, filename, token, local_dir, resume_download):
         calls.append((repo_id, filename, token))
         target = Path(local_dir) / filename
         target.parent.mkdir(parents=True, exist_ok=True)

@@ -8,7 +8,6 @@ from rich.table import Table
 from app.config import get_settings
 from app.gpu.benchmark import run_benchmark
 from app.gpu.model_bootstrap import ModelBootstrapError, download_model_profile
-from app.gpu.r2_storage import R2StorageError, upload_file_to_r2
 from app.gpu.schemas import CandidateTier
 from app.gpu.service import discover_ranked_offers
 
@@ -129,11 +128,6 @@ def main() -> None:
     bootstrap.add_argument("--profile", choices=["video", "video_audio", "video_enhanced"], default="video")
     bootstrap.add_argument("--include-gemma-e2b", action="store_true")
 
-    upload = commands.add_parser("upload-r2", help="Upload a generated video to Cloudflare R2")
-    upload.add_argument("--file", required=True, help="Local video file path")
-    upload.add_argument("--page-id", required=True, help="Stable page slug, e.g. science")
-    upload.add_argument("--job-id", required=True, help="Stable generation job ID")
-
     benchmark = commands.add_parser("benchmark", help="Run a controlled LTX benchmark on a temporary Vast.ai GPU")
     benchmark.add_argument("--offer-id", type=int, required=True)
     benchmark.add_argument("--workflow", type=str, default="")
@@ -144,8 +138,6 @@ def main() -> None:
         asyncio.run(_offers(args.limit))
     elif args.command == "bootstrap-models":
         _bootstrap_models(args)
-    elif args.command == "upload-r2":
-        _upload_r2(args)
     elif args.command == "benchmark":
         asyncio.run(_benchmark(args))
 

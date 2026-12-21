@@ -75,25 +75,20 @@ Set `HF_TOKEN` in the GPU instance environment only if the selected repository r
 
 This is the first model-bootstrap slice, not yet the complete production lifecycle. The next stage must provision the GPU, run this bootstrap inside the instance, execute queued workflows, transfer and verify outputs, and only then destroy the instance.
 
-## Cloudflare R2 output storage
+## Private output transfer with Tailscale
 
-Generated videos are uploaded directly from the GPU instance to Cloudflare R2 using its S3-compatible API. Tailscale and the Windows output receiver are no longer part of the media-transfer path.
+The Windows machine is the permanent output destination. Run VidStudio's FastAPI backend on Windows and keep its transfer endpoint reachable only over your tailnet.
 
-1. In Cloudflare Dashboard, open R2 Object Storage and create a bucket (for example, `vidstudio-media`).
-2. Create an R2 API token with Object Read & Write permission scoped only to this bucket. Copy the Access Key ID and Secret Access Key once.
-3. Copy your Cloudflare Account ID from the dashboard.
-4. Put `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `R2_BUCKET` in `backend/.env`. Keep the same credentials in the Vast GPU template's secret environment variables when GPU-side upload is enabled.
-5. Install requirements and test from your Windows backend folder:
+1. Install Tailscale on Windows and sign in to the tailnet.
+2. Install Tailscale in the Vast.ai template. Create a short-lived, tagged, ephemeral auth key in the Tailscale admin console; inject it as `TAILSCALE_AUTH_KEY` in the Vast template environment. Do not commit it.
+3. Set `TRANSFER_TOKEN` in `backend/.env` to a separate long random secret. Set `TRANSFER_OUTPUT_DIR` to the local output folder.
+4. Start the backend on Windows: `uvicorn app.main:app --host 0.0.0.0 --port 8000`. Restrict Windows Firewall inbound TCP/8000 to the Tailscale interface or tailnet source range. Never port-forward this endpoint publicly.
+5. In the Vast template environment, set `VIDSTUDIO_TAILSCALE_HOST` to the Windows PC's Tailscale IP or MagicDNS name, `VIDSTUDIO_TRANSFER_TOKEN` to the same transfer token, and supply `VIDSTUDIO_JOB_ID` for the current job.
+6. After ComfyUI finishes writing outputs, run `scripts/gpu_tailscale_transfer.sh` inside the GPU instance.
 
-       pip install -r requirements.txt
-       python -m app.cli upload-r2 --file "outputs\\sample.mp4" --page-id science --job-id local-test-001
+The receiver responds with the saved path, byte count and SHA-256. A successful HTTP response is not enough for production cleanup: the orchestrator must compare the expected output list and hashes before destroying the GPU instance. Do not destroy an instance when transfer fails.
 
-Objects use the key pattern `reels/{page_id}/{job_id}/{filename}`. The uploader calculates SHA-256 before upload and stores it as object metadata. It uses the R2 endpoint `https://{account_id}.r2.cloudflarestorage.com`.
-
-For a local smoke test, use a small MP4. Then verify that the object exists in the R2 bucket and that its size matches the local file. Do not put R2 credentials in command-line arguments, source control, or logs.
-
-The CLI upload is an integration test, not yet the automated production lifecycle. The next orchestration stage must upload every expected output, verify object metadata/checksum, persist the R2 key in the job record, and only then destroy the GPU instance. Failed uploads must leave the instance alive for retry.
-
+The current script transfers regular files directly under `/workspace/ComfyUI/output`. It is an integration foundation, not yet the complete automated batch lifecycle.
 
 ## Architecture
 

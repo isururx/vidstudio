@@ -24,22 +24,23 @@
 9. Destroy the temporary instance in a finally block, including failed runs.
 10. Persist result metadata in local SQLite.
 
-## Ephemeral GPU session and Cloudflare R2 storage
+## Ephemeral GPU session and Tailscale transfer
 
-### Output storage trust boundary
+### Output transfer trust boundary
 
-- Generated videos are uploaded directly from the GPU instance to a private Cloudflare R2 bucket using the S3-compatible API.
-- Store the R2 account ID, access key ID, secret access key and bucket name as environment secrets. Never commit credentials or print them in logs.
-- Scope the R2 API token to Object Read & Write for the VidStudio bucket only.
-- Object keys follow `reels/{page_id}/{job_id}/{filename}`; page and job identifiers are validated before constructing the key.
-- The uploader calculates SHA-256 and records it in object metadata alongside the byte count returned by the CLI.
-- The orchestrator must verify the expected object exists and its metadata/size match before marking the output complete or destroying the GPU instance.
-- A failed or incomplete upload must leave the GPU instance alive for retry or manual recovery.
+- The Windows PC runs the VidStudio FastAPI receiver and stores completed media under `TRANSFER_OUTPUT_DIR/<job_id>/`.
+- The receiver must be reachable on the private Tailscale network only. Do not expose port 8000 to the public internet.
+- The GPU instance joins the tailnet using a short-lived, tagged, ephemeral Tailscale auth key injected through the Vast template environment. Do not commit the key or pass it in source-controlled scripts.
+- The receiver additionally requires `X-VidStudio-Transfer-Token`; use a long random secret different from the Tailscale auth key.
+- The receiver validates job IDs and filenames, enforces a maximum file size, writes to a `.partial` file, atomically renames it after a complete stream, and returns the SHA-256 digest and byte count.
+- The GPU transfer script retries uploads. The orchestrator must record each successful receiver response and verify the local file before instance destruction.
+- Tailscale provides private network connectivity; it does not replace application-level authentication.
 
 ### Current implementation boundary
 
-The R2 S3-compatible upload service and local CLI smoke-test command are implemented. Automated batch orchestration, durable job metadata in Supabase, remote workflow execution and verified-output-gated instance destruction remain future work. The current upload command is intended for manual/local validation and should not be treated as a complete production job lifecycle.
+The authenticated receiver and GPU-side transfer script are implemented. The script expects Tailscale to be installed in the Vast template and expects the template to provide the environment variables documented in the README. The script currently transfers regular files directly under the ComfyUI output directory; nested output folders and selective per-job manifests are not yet supported.
 
+The next orchestration slice must provision a production instance, start model bootstrap and ComfyUI, submit the batch, invoke the transfer script, verify every expected output against the receiver's response, and destroy the instance only after all outputs are confirmed. A transfer failure must leave the instance alive for retry or manual recovery.
 
 ## Safety boundaries
 
