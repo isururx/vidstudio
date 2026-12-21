@@ -1,6 +1,7 @@
 """Synchronous Celery entry points for async GPU orchestration."""
 import asyncio
 import os
+import uuid
 
 from app.gpu.production_orchestrator import run_batch_from_json
 from app.worker.celery_app import celery_app
@@ -24,7 +25,7 @@ def run_gpu_batch(self, batch_id: str, offer_id: int, jobs_json: str):
             batch_id=batch_id,
             offer_id=offer_id,
             jobs_json=jobs_json,
-            lease_owner=f"{self.request.hostname or 'worker'}:{os.getpid()}",
+            lease_owner=f"{self.request.hostname or 'worker'}:{os.getpid()}:{uuid.uuid4().hex}",
         )
     )
     return {
