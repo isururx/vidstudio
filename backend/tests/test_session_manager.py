@@ -193,3 +193,96 @@ async def test_resume_blocks_when_original_gpu_is_not_running(tmp_path):
     assert len(client.created) == 1
     assert client.destroyed == []
     assert manager.get_batch("batch-stopped")["status"] == "recovery_blocked"
+
+
+@pytest.mark.asyncio
+async def test_expired_running_lease_recovers_original_instance_without_new_rental(tmp_path):
+    import sqlite3
+    from datetime import datetime, timedelta, timezone
+
+    client = FakeVast()
+    db_path = tmp_path / "state.sqlite"
+    manager = GpuSessionManager(
+        client=client, database_path=db_path, lease_seconds=30, heartbeat_seconds=10
+    )
+    job = BatchJob("job-lease", "science", {"prompt": "recover"})
+    calls = []
+
+    async def runner(instance_id, job):
+        calls.append(instance_id)
+        return [Path("recovered.mp4")]
+
+    async def uploader(job, path):
+        return {"verified": True, "key": "recovered.mp4"}
+
+    async def interrupted_runner(instance_id, job):
+        raise RuntimeError("simulated worker interruption")
+
+    with pytest.raises(RuntimeError, match="interruption"):
+        await manager.run_batch(
+            batch_id="batch-lease", offer_id=88, jobs=[job], disk_gb=150,
+            template_hash="template", port=8188, runner=interrupted_runner,
+            verified_uploader=uploader, lease_owner="worker-old",
+        )
+
+    # Model a process crash after a running state was persisted and its lease expired.
+    expired = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
+    with sqlite3.connect(db_path) as db:
+        db.execute(
+            "UPDATE gpu_batches SET status='running', lease_owner='worker-old', lease_expires_at=? WHERE batch_id=?",
+            (expired, "batch-lease"),
+        )
+
+    result = await manager.run_batch(
+        batch_id="batch-lease", offer_id=88, jobs=[job], disk_gb=150,
+        template_hash="template", port=8188, runner=runner,
+        verified_uploader=uploader, lease_owner="worker-new",
+    )
+    assert result["status"] == "completed"
+    assert calls == [456]
+    assert len(client.created) == 1
+    assert client.instance_lookups == [456]
+    assert client.destroyed == [456]
+
+
+@pytest.mark.asyncio
+async def test_live_lease_prevents_concurrent_batch_recovery(tmp_path):
+    import asyncio
+
+    client = FakeVast()
+    db_path = tmp_path / "state.sqlite"
+    manager = GpuSessionManager(
+        client=client, database_path=db_path, lease_seconds=30, heartbeat_seconds=10
+    )
+    job = BatchJob("job-live", "science", {})
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_runner(instance_id, job):
+        started.set()
+        await release.wait()
+        return [Path("live.mp4")]
+
+    async def uploader(job, path):
+        return {"verified": True}
+
+    first = asyncio.create_task(manager.run_batch(
+        batch_id="batch-live", offer_id=88, jobs=[job], disk_gb=150,
+        template_hash="template", port=8188, runner=slow_runner,
+        verified_uploader=uploader, lease_owner="worker-one",
+    ))
+    await started.wait()
+
+    async def second_runner(instance_id, job):
+        return [Path("duplicate.mp4")]
+
+    with pytest.raises(SessionLifecycleError, match="already owned by a live worker"):
+        await manager.run_batch(
+            batch_id="batch-live", offer_id=88, jobs=[job], disk_gb=150,
+            template_hash="template", port=8188, runner=second_runner,
+            verified_uploader=uploader, lease_owner="worker-two",
+        )
+
+    release.set()
+    await first
+    assert len(client.created) == 1
