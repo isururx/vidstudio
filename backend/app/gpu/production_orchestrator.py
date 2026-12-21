@@ -1,7 +1,6 @@
 """Composition layer connecting Vast.ai, ComfyUI, media download and verified R2."""
 from __future__ import annotations
 
-import asyncio
 import json
 import re
 from pathlib import Path
@@ -53,6 +52,16 @@ class GpuProductionOrchestrator:
             raise ProductionOrchestratorError("Configure GPU_TEMPLATE_HASH or GPU_IMAGE.")
         if cfg.gpu_hourly_rate_cap_usd <= 0:
             raise ProductionOrchestratorError("GPU hourly rate cap must be greater than zero.")
+        offers = await self.vast_client.search_offers(limit=500)
+        selected_offer = next((offer for offer in offers if offer.offer_id == offer_id), None)
+        if selected_offer is None:
+            raise ProductionOrchestratorError(
+                f"Vast.ai offer {offer_id} is not currently listed as verified and rentable."
+            )
+        if selected_offer.dph_total > cfg.gpu_hourly_rate_cap_usd:
+            raise ProductionOrchestratorError(
+                f"Offer {offer_id} exceeds the configured GPU hourly rate cap."
+            )
 
         instance_cache: dict[str, Any] = {}
         output_dir = self.output_root / batch_id
