@@ -62,6 +62,12 @@ class GpuProductionOrchestrator:
             raise ProductionOrchestratorError(
                 f"Offer {offer_id} exceeds the configured GPU hourly rate cap."
             )
+        if selected_offer.gpu_vram_gb < cfg.min_production_vram_gb:
+            raise ProductionOrchestratorError("Selected GPU does not meet minimum VRAM requirements.")
+        if selected_offer.system_ram_gb < cfg.min_system_ram_gb:
+            raise ProductionOrchestratorError("Selected host does not meet minimum system RAM requirements.")
+        if selected_offer.disk_gb < cfg.gpu_disk_gb:
+            raise ProductionOrchestratorError("Selected offer does not meet the configured disk requirement.")
 
         instance_cache: dict[str, Any] = {}
         output_dir = self.output_root / batch_id
