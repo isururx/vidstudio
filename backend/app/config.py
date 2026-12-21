@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     # Benchmarking is opt-in. A Vast template must already contain ComfyUI,
     # the required LTX model files, and custom nodes for the selected workflow.
     benchmark_template_hash: str = ''
-    benchmark_image: str = 'vastai/pytorch:@vastai-automatic-tag'
+    benchmark_image: str = ''
     benchmark_disk_gb: int = Field(default=150, ge=20)
     benchmark_hourly_cap_usd: float = Field(default=0.25, ge=0)
     benchmark_max_spend_usd: float = Field(default=0.50, ge=0)
