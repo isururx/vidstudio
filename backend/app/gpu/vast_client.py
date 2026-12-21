@@ -29,8 +29,9 @@ class VastClient:
 
     async def _request(self, method: str, path: str, **kwargs) -> Any:
         async with httpx.AsyncClient(timeout=self._timeout) as client:
-            response = await client.request(
-                method, f"{self._base_url}{path}", headers=self._headers(), **kwargs
+            request_method = getattr(client, method.lower())
+            response = await request_method(
+                f"{self._base_url}{path}", headers=self._headers(), **kwargs
             )
         if response.status_code >= 400:
             detail = response.text[:500]
@@ -42,7 +43,7 @@ class VastClient:
             raise VastApiError(
                 f"Vast.ai API {method} {path} failed ({response.status_code}): {detail}"
             )
-        if response.status_code == 204 or not response.content:
+        if response.status_code == 204:
             return {}
         try:
             return response.json()
