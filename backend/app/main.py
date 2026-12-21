@@ -1,17 +1,25 @@
 import hmac
+import json
 from pathlib import Path
 
+from celery.result import AsyncResult
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from redis import Redis
+from redis.exceptions import RedisError
 
 from app.config import get_settings
+from app.gpu.production_orchestrator import build_orchestrator
 from app.gpu.schemas import OfferSearchResponse
 from app.gpu.service import discover_ranked_offers
 from app.gpu.transfer_service import TransferError, receive_output_stream
 from app.gpu.vast_client import VastApiError
+from app.jobs.schemas import BatchSubmitRequest, BatchSubmitResponse
+from app.worker.celery_app import celery_app
+from app.worker.tasks import run_gpu_batch
 
 settings = get_settings()
-app = FastAPI(title='VidStudio API', version='0.2.0', description='Personal AI video studio — GPU orchestration foundation.')
+app = FastAPI(title='VidStudio API', version='0.3.0', description='Personal AI video studio — GPU orchestration and job queue.')
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origin_list, allow_credentials=True, allow_methods=['*'], allow_headers=['*'])
 
 
@@ -27,6 +35,50 @@ async def gpu_offers(limit: int = Query(default=100, ge=1, le=500)):
     except (VastApiError, ValueError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return OfferSearchResponse(count=len(offers), offers=offers)
+
+
+@app.post('/api/jobs/batches', response_model=BatchSubmitResponse, status_code=202)
+async def submit_batch(request: BatchSubmitRequest):
+    """Queue one batch; Redis SET-NX prevents duplicate submissions by batch ID."""
+    redis_client = Redis.from_url(settings.redis_url, decode_responses=True)
+    key = f'vidstudio:batch-submit:{request.batch_id}'
+    try:
+        accepted = redis_client.set(key, 'queued', nx=True, ex=7 * 24 * 60 * 60)
+        if not accepted:
+            raise HTTPException(status_code=409, detail='A batch with this ID has already been submitted.')
+        try:
+            jobs_json = json.dumps([job.model_dump() for job in request.jobs])
+            task = run_gpu_batch.apply_async(
+                kwargs={
+                    'batch_id': request.batch_id,
+                    'offer_id': request.offer_id,
+                    'jobs_json': jobs_json,
+                },
+                task_id=request.batch_id,
+            )
+        except Exception:
+            redis_client.delete(key)
+            raise
+    except RedisError as exc:
+        raise HTTPException(status_code=503, detail='Redis queue is unavailable.') from exc
+    finally:
+        redis_client.close()
+    return BatchSubmitResponse(batch_id=request.batch_id, task_id=task.id, status='queued')
+
+
+@app.get('/api/jobs/batches/{batch_id}')
+async def get_batch_status(batch_id: str):
+    """Return durable GPU session state, or Celery state before the worker starts."""
+    if not batch_id or len(batch_id) > 100:
+        raise HTTPException(status_code=400, detail='Invalid batch ID.')
+    try:
+        snapshot = build_orchestrator(settings).session_manager.get_batch(batch_id)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail='Could not read batch state.') from exc
+    if snapshot is not None:
+        return snapshot
+    result = AsyncResult(batch_id, app=celery_app)
+    return {'batch_id': batch_id, 'status': result.state.lower(), 'task_id': batch_id}
 
 
 @app.put('/api/transfers/{job_id}/{filename}')

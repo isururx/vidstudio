@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     min_disk_gb: int = Field(default=150, ge=1)
     cors_origins: str = 'http://localhost:5173'
 
+    # Redis broker/result backend for the production worker.
+    redis_url: str = 'redis://localhost:6379/0'
+
     # Production GPU batch orchestration (no instance is created until a batch is run).
     gpu_template_hash: str = ''
     gpu_image: str = ''
