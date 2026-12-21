@@ -5,10 +5,19 @@ from app.gpu.production_orchestrator import run_batch_from_json
 from app.worker.celery_app import celery_app
 
 
-@celery_app.task(name="vidstudio.run_gpu_batch", bind=True, max_retries=0)
+@celery_app.task(
+    name="vidstudio.run_gpu_batch",
+    bind=True,
+    max_retries=1,
+    autoretry_for=(Exception,),
+    retry_backoff=True,
+    retry_backoff_max=30,
+    retry_jitter=True,
+)
 def run_gpu_batch(self, batch_id: str, offer_id: int, jobs_json: str):
-    # No automatic retry: the current session manager cannot resume a persisted
-    # instance safely. A failed/crashed task must be inspected before requeueing.
+    # A single retry is safe only because the session manager resumes a
+    # failed_retryable batch on its original, explicitly running GPU instance.
+    # It never provisions a replacement for an existing batch ID.
     result = asyncio.run(
         run_batch_from_json(
             batch_id=batch_id,
