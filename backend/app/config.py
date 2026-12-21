@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -17,9 +18,27 @@ class Settings(BaseSettings):
     min_disk_gb: int = Field(default=150, ge=1)
     cors_origins: str = 'http://localhost:5173'
 
+    # Benchmarking is opt-in. A Vast template must already contain ComfyUI,
+    # the required LTX model files, and custom nodes for the selected workflow.
+    benchmark_template_hash: str = ''
+    benchmark_image: str = 'vastai/pytorch:@vastai-automatic-tag'
+    benchmark_disk_gb: int = Field(default=150, ge=20)
+    benchmark_hourly_cap_usd: float = Field(default=0.25, ge=0)
+    benchmark_max_spend_usd: float = Field(default=0.50, ge=0)
+    benchmark_max_runtime_minutes: int = Field(default=20, ge=1, le=180)
+    benchmark_comfyui_port: int = Field(default=8188, ge=1, le=65535)
+    benchmark_workflow_path: str = 'workflows/ltx_benchmark_api.json'
+    benchmark_database_path: str = 'data/benchmarks.sqlite3'
+    benchmark_poll_seconds: int = Field(default=5, ge=1, le=30)
+    benchmark_startup_timeout_seconds: int = Field(default=600, ge=30, le=1800)
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [x.strip() for x in self.cors_origins.split(',') if x.strip()]
+
+    @property
+    def benchmark_db_path(self) -> Path:
+        return Path(self.benchmark_database_path)
 
 
 @lru_cache
