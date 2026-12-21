@@ -139,6 +139,14 @@ class GpuSessionManager:
             db.commit()
             return True
 
+    async def _wait_and_claim_lease(self, batch_id: str, owner: str) -> bool:
+        # Wait for the previous worker heartbeat to expire after a hard crash.
+        deadline = datetime.now(timezone.utc) + timedelta(seconds=self.lease_seconds + 5)
+        while datetime.now(timezone.utc) < deadline:
+            if self._claim_lease(batch_id, owner):
+                return True
+            await asyncio.sleep(min(2, self.heartbeat_seconds))
+        return False
     def _heartbeat(self, batch_id: str, owner: str) -> bool:
         now = datetime.now(timezone.utc)
         expiry = (now + timedelta(seconds=self.lease_seconds)).isoformat()
@@ -293,7 +301,7 @@ class GpuSessionManager:
             raise SessionLifecycleError(
                 f"Resume rejected for batch state '{snapshot['status']}'. Manual review required."
             )
-        if not self._claim_lease(batch_id, lease_owner):
+        if not await self._wait_and_claim_lease(batch_id, lease_owner):
             raise SessionLifecycleError(
                 "Batch is already owned by a live worker, or its state cannot be safely reclaimed."
             )
