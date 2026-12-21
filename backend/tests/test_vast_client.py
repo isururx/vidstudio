@@ -77,3 +77,44 @@ async def test_search_offers_uses_post_bundles_endpoint(monkeypatch):
 def test_search_offers_rejects_empty_api_key():
     with pytest.raises(ValueError, match="VAST_API_KEY"):
         VastClient(api_key="")
+
+
+@pytest.mark.asyncio
+async def test_create_instance_uses_offer_id_and_returns_new_contract(monkeypatch):
+    captured = {}
+
+    class FakeResponse:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"success": True, "new_contract": 9876}
+
+    class FakeAsyncClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def put(self, url, **kwargs):
+            captured["url"] = url
+            captured["headers"] = kwargs["headers"]
+            captured["json"] = kwargs["json"]
+            return FakeResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+    client = VastClient(api_key="test-secret")
+    instance_id = await client.create_instance(
+        1234, disk_gb=150, template_hash="template-hash", port=8188
+    )
+
+    assert instance_id == 9876
+    assert captured["url"] == "https://console.vast.ai/api/v0/asks/1234"
+    assert captured["json"]["template_hash_id"] == "template-hash"
+    assert captured["json"]["target_state"] == "running"
+    assert captured["json"]["cancel_unavail"] is True
+    assert "-p 8188:8188" in captured["json"]["env"]
