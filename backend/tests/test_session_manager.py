@@ -246,7 +246,7 @@ async def test_expired_running_lease_recovers_original_instance_without_new_rent
 
 
 @pytest.mark.asyncio
-async def test_live_lease_prevents_concurrent_batch_recovery(tmp_path):
+async def test_live_lease_prevents_concurrent_batch_recovery(tmp_path, monkeypatch):
     import asyncio
 
     client = FakeVast()
@@ -272,6 +272,11 @@ async def test_live_lease_prevents_concurrent_batch_recovery(tmp_path):
         verified_uploader=uploader, lease_owner="worker-one",
     ))
     await started.wait()
+
+    async def refuse_claim(batch_id, owner):
+        return False
+
+    monkeypatch.setattr(manager, "_wait_and_claim_lease", refuse_claim)
 
     async def second_runner(instance_id, job):
         return [Path("duplicate.mp4")]
