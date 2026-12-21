@@ -1,0 +1,1 @@
+"""VidStudio backend package."""
