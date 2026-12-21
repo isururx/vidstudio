@@ -38,6 +38,7 @@ def upload_file_to_r2(
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     sha256 = digest.hexdigest()
+    size_bytes = source.stat().st_size
     content_type = mimetypes.guess_type(source.name)[0] or "application/octet-stream"
 
     client = boto3.client(
@@ -56,14 +57,27 @@ def upload_file_to_r2(
                 key,
                 ExtraArgs={"ContentType": content_type, "Metadata": {"sha256": sha256}},
             )
+        # Confirm that R2 can see the complete object and its upload metadata
+        # before reporting success to the caller or allowing GPU cleanup.
+        remote = client.head_object(Bucket=bucket, Key=key)
     except Exception as exc:
-        raise R2StorageError(f"R2 upload failed: {exc}") from exc
+        raise R2StorageError(f"R2 upload or verification failed: {exc}") from exc
+
+    remote_size = remote.get("ContentLength")
+    remote_sha256 = (remote.get("Metadata") or {}).get("sha256")
+    if remote_size != size_bytes:
+        raise R2StorageError(
+            f"R2 verification failed: expected {size_bytes} bytes, found {remote_size!r}."
+        )
+    if remote_sha256 != sha256:
+        raise R2StorageError("R2 verification failed: SHA-256 metadata does not match.")
 
     return {
         "bucket": bucket,
         "key": key,
-        "size_bytes": source.stat().st_size,
+        "size_bytes": size_bytes,
         "sha256": sha256,
         "content_type": content_type,
         "uploaded": True,
+        "verified": True,
     }
