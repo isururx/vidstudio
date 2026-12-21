@@ -85,3 +85,41 @@ async def test_download_rejects_empty_response(tmp_path):
             {"filename": "clip.mp4", "subfolder": "", "type": "output"},
             tmp_path,
         )
+
+
+@pytest.mark.asyncio
+async def test_execute_workflow_downloads_every_video_output(tmp_path):
+    from app.gpu.media_output import execute_workflow_and_download
+
+    class FakeComfy:
+        base_url = "http://comfy.test"
+
+        async def submit_workflow(self, workflow):
+            assert workflow == {"1": {"class_type": "SaveVideo"}}
+            return "prompt-1"
+
+        async def wait_for_completion(self, prompt_id):
+            assert prompt_id == "prompt-1"
+            return {"outputs": {"9": {"videos": [
+                {"filename": "a.mp4"}, {"filename": "b.webm"}
+            ]}}}
+
+    class FakeDownloader:
+        def __init__(self):
+            self.names = []
+
+        async def download(self, descriptor, output_dir):
+            self.names.append(descriptor["filename"])
+            path = Path(output_dir) / descriptor["filename"]
+            path.write_bytes(b"video")
+            return path
+
+    downloader = FakeDownloader()
+    paths = await execute_workflow_and_download(
+        comfyui_client=FakeComfy(),
+        workflow={"1": {"class_type": "SaveVideo"}},
+        output_dir=tmp_path,
+        downloader=downloader,
+    )
+    assert downloader.names == ["a.mp4", "b.webm"]
+    assert [path.name for path in paths] == ["a.mp4", "b.webm"]
