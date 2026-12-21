@@ -136,6 +136,7 @@ async def execute_workflow_and_download(
     workflow: dict[str, Any],
     output_dir: str | Path,
     download_max_bytes: int = 2 * 1024 * 1024 * 1024,
+    downloader: ComfyUIMediaDownloader | None = None,
 ) -> list[Path]:
     """Submit a workflow, wait for success, then download all generated video/gif files."""
     prompt_id = await comfyui_client.submit_workflow(workflow)
@@ -147,7 +148,7 @@ async def execute_workflow_and_download(
     if not descriptors:
         raise ComfyUIError(f"Workflow {prompt_id} completed without video or GIF outputs.")
 
-    downloader = ComfyUIMediaDownloader(
+    downloader = downloader or ComfyUIMediaDownloader(
         comfyui_client.base_url, max_bytes=download_max_bytes
     )
     paths: list[Path] = []
