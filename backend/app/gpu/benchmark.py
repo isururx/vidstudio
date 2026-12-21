@@ -213,7 +213,9 @@ async def run_benchmark(
             f"${settings.benchmark_hourly_cap_usd:.3f}/hr."
         )
     max_runtime_seconds = settings.benchmark_max_runtime_minutes * 60
-    projected_cost = offer.dph_total * (max_runtime_seconds / 3600)
+    # Reserve the worst-case configured startup window plus workflow runtime.
+    projected_seconds = max_runtime_seconds + settings.benchmark_startup_timeout_seconds
+    projected_cost = offer.dph_total * (projected_seconds / 3600)
     if projected_cost > settings.benchmark_max_spend_usd:
         raise BenchmarkError(
             f"Runtime cap projects ${projected_cost:.3f}, above benchmark spend cap "
