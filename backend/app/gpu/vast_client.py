@@ -92,7 +92,7 @@ class VastClient:
             payload["template_hash_id"] = template_hash
         else:
             payload["image"] = image
-        data = await self._request("PUT", f"/asks/{offer_id}/", json=payload)
+        data = await self._request("PUT", f"/asks/{offer_id}", json=payload)
         instance_id = data.get("new_contract") if isinstance(data, dict) else None
         if not instance_id:
             raise VastApiError(f"Vast.ai did not return new_contract: {data}")
