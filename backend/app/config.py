@@ -18,10 +18,11 @@ class Settings(BaseSettings):
     min_disk_gb: int = Field(default=150, ge=1)
     cors_origins: str = 'http://localhost:5173'
 
-    # Output receiver is reachable only over the configured private Tailscale network.
-    transfer_token: SecretStr = SecretStr('')
-    transfer_output_dir: str = 'outputs'
-    transfer_max_file_mb: int = Field(default=2048, ge=1, le=20000)
+    # Cloudflare R2 S3-compatible object storage.
+    r2_account_id: str = ''
+    r2_access_key_id: SecretStr = SecretStr('')
+    r2_secret_access_key: SecretStr = SecretStr('')
+    r2_bucket: str = ''
 
     # Benchmarking is opt-in. A Vast template must already contain ComfyUI,
     # the required LTX model files, and custom nodes for the selected workflow.
