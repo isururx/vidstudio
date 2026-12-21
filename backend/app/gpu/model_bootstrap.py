@@ -36,19 +36,20 @@ def download_model_profile(
 
     downloaded: list[Path] = []
     for model in files:
-        destination = root / "models" / model.directory
+        models_root = root / "models"
+        destination = models_root / model.directory
         destination.mkdir(parents=True, exist_ok=True)
+        repo_filename = f"{model.directory}/{model.filename}"
         try:
             path = hf_hub_download(
                 repo_id=model.repo_id,
-                filename=model.filename,
+                filename=repo_filename,
                 token=hf_token,
-                local_dir=str(destination),
-                resume_download=True,
+                local_dir=str(models_root),
             )
         except Exception as exc:
             raise ModelBootstrapError(
-                f"Failed downloading {model.repo_id}/{model.filename}: {exc}"
+                f"Failed downloading {model.repo_id}/{repo_filename}: {exc}"
             ) from exc
         model_path = Path(path)
         if not model_path.is_file() or model_path.stat().st_size == 0:
