@@ -33,6 +33,22 @@ def _comfyui_url(instance: dict[str, Any], port: int) -> str:
     return f"http://{public_ip}:{host_port}"
 
 
+def _current_month_spend(db_path: Path) -> float:
+    if not db_path.exists():
+        return 0.0
+    month_prefix = datetime.now(timezone.utc).strftime("%Y-%m")
+    with sqlite3.connect(db_path) as connection:
+        try:
+            row = connection.execute(
+                "SELECT COALESCE(SUM(estimated_cost_usd), 0) FROM gpu_benchmarks "
+                "WHERE created_at LIKE ?",
+                (f"{month_prefix}%",),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return 0.0
+    return float(row[0] or 0.0)
+
+
 def _save_result(db_path: Path, record: dict[str, Any]) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(db_path) as connection:
@@ -203,6 +219,13 @@ async def run_benchmark(
             f"Runtime cap projects ${projected_cost:.3f}, above benchmark spend cap "
             f"${settings.benchmark_max_spend_usd:.2f}. Reduce runtime or raise the cap."
         )
+    month_spend = _current_month_spend(settings.benchmark_db_path)
+    if month_spend + projected_cost > settings.max_monthly_gpu_budget_usd:
+        raise BenchmarkError(
+            f"Monthly benchmark budget would be exceeded: already recorded "
+            f"${month_spend:.3f}, projected additional ${projected_cost:.3f}, "
+            f"monthly cap ${settings.max_monthly_gpu_budget_usd:.2f}."
+        )
 
     instance_id = None
     created_at = datetime.now(timezone.utc).isoformat()
@@ -256,11 +279,18 @@ async def run_benchmark(
         record["estimated_cost_usd"] = offer.dph_total * (
             max(0.0, time.monotonic() - started_at) / 3600
         )
+        cleanup_error_message = None
         if instance_id is not None:
             try:
                 await client.destroy_instance(instance_id)
                 record["instance_destroyed"] = True
             except Exception as cleanup_error:
                 record["instance_destroyed"] = False
-                record["cleanup_error"] = str(cleanup_error)
+                cleanup_error_message = str(cleanup_error)
+                record["cleanup_error"] = cleanup_error_message
         _save_result(settings.benchmark_db_path, record)
+        if cleanup_error_message:
+            raise BenchmarkError(
+                f"CRITICAL: benchmark instance {instance_id} could not be destroyed. "
+                f"Destroy it manually in the Vast.ai console. Details: {cleanup_error_message}"
+            )
