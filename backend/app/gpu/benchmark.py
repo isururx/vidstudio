@@ -162,14 +162,14 @@ async def _run_comfy_workflow(
                 if entry:
                     status = entry.get("status", {})
                     status_str = str(status.get("status_str", "")).lower() if isinstance(status, dict) else ""
-                    if status_str == "success" or entry.get("outputs"):
+                    if status_str in {"error", "failed"}:
+                        raise BenchmarkError(f"ComfyUI workflow failed: {status}")
+                    if status_str == "success":
                         return time.monotonic() - started, peak_vram, {
                             "prompt_id": prompt_id,
                             "outputs": entry.get("outputs", {}),
                             "status": status,
                         }
-                    if status_str in {"error", "failed"}:
-                        raise BenchmarkError(f"ComfyUI workflow failed: {status}")
             await asyncio.sleep(poll_seconds)
     raise BenchmarkError(
         f"ComfyUI benchmark exceeded the {max_runtime_seconds}s execution limit."
