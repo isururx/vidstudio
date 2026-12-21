@@ -75,20 +75,21 @@ Set `HF_TOKEN` in the GPU instance environment only if the selected repository r
 
 This is the first model-bootstrap slice, not yet the complete production lifecycle. The next stage must provision the GPU, run this bootstrap inside the instance, execute queued workflows, transfer and verify outputs, and only then destroy the instance.
 
-## Private output transfer with Tailscale
+## Production GPU batch pipeline
 
-The Windows machine is the permanent output destination. Run VidStudio's FastAPI backend on Windows and keep its transfer endpoint reachable only over your tailnet.
+The production composition layer connects the existing Vast.ai, ComfyUI, media-download, Cloudflare R2 and GPU session components.
 
-1. Install Tailscale on Windows and sign in to the tailnet.
-2. Install Tailscale in the Vast.ai template. Create a short-lived, tagged, ephemeral auth key in the Tailscale admin console; inject it as `TAILSCALE_AUTH_KEY` in the Vast template environment. Do not commit it.
-3. Set `TRANSFER_TOKEN` in `backend/.env` to a separate long random secret. Set `TRANSFER_OUTPUT_DIR` to the local output folder.
-4. Start the backend on Windows: `uvicorn app.main:app --host 0.0.0.0 --port 8000`. Restrict Windows Firewall inbound TCP/8000 to the Tailscale interface or tailnet source range. Never port-forward this endpoint publicly.
-5. In the Vast template environment, set `VIDSTUDIO_TAILSCALE_HOST` to the Windows PC's Tailscale IP or MagicDNS name, `VIDSTUDIO_TRANSFER_TOKEN` to the same transfer token, and supply `VIDSTUDIO_JOB_ID` for the current job.
-6. After ComfyUI finishes writing outputs, run `scripts/gpu_tailscale_transfer.sh` inside the GPU instance.
+- A batch reuses one rented Vast.ai instance for all jobs.
+- The selected offer is rechecked against the live verified/rentable marketplace and configured hourly price, VRAM, RAM and disk limits before rental.
+- ComfyUI readiness is checked before a job workflow is submitted.
+- Video/GIF outputs are downloaded from ComfyUI and uploaded to Cloudflare R2.
+- The existing R2 uploader verifies remote object size and SHA-256 metadata.
+- The session manager destroys the GPU only after every output in the batch reports verified.
+- Generation, download, upload or verification failures leave the instance ID persisted for manual recovery; the GPU is not automatically destroyed.
 
-The receiver responds with the saved path, byte count and SHA-256. A successful HTTP response is not enough for production cleanup: the orchestrator must compare the expected output list and hashes before destroying the GPU instance. Do not destroy an instance when transfer fails.
+Configure the production values in `backend/.env` using `backend/.env.example`. Set either `GPU_TEMPLATE_HASH` or `GPU_IMAGE`, and configure the four `R2_*` values. A ComfyUI/LTX-2.5-ready Vast template is required; this orchestrator does not install models or custom nodes on an arbitrary image.
 
-The current script transfers regular files directly under `/workspace/ComfyUI/output`. It is an integration foundation, not yet the complete automated batch lifecycle.
+The orchestrator is currently an application-level composition function, not yet a Celery/Redis queue worker. Automatic resume/retry of a failed batch and production queue integration are separate follow-up work. No GPU is rented by importing or configuring the orchestrator; a rental occurs only when its batch method is explicitly called.
 
 ## Architecture
 

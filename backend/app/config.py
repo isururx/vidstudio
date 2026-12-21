@@ -18,6 +18,24 @@ class Settings(BaseSettings):
     min_disk_gb: int = Field(default=150, ge=1)
     cors_origins: str = 'http://localhost:5173'
 
+    # Production GPU batch orchestration (no instance is created until a batch is run).
+    gpu_template_hash: str = ''
+    gpu_image: str = ''
+    gpu_disk_gb: int = Field(default=150, ge=20)
+    gpu_hourly_rate_cap_usd: float = Field(default=0.50, ge=0)
+    gpu_session_database_path: str = 'data/gpu_sessions.sqlite3'
+    comfyui_port: int = Field(default=8188, ge=1, le=65535)
+    comfyui_http_timeout_seconds: float = Field(default=300, gt=0)
+    comfyui_startup_timeout_seconds: int = Field(default=900, ge=30, le=3600)
+    comfyui_poll_seconds: int = Field(default=5, ge=1, le=60)
+    comfyui_download_max_bytes: int = Field(default=2147483648, ge=1)
+
+    # Cloudflare R2 S3-compatible credentials.
+    r2_account_id: str = ''
+    r2_access_key_id: SecretStr = SecretStr('')
+    r2_secret_access_key: SecretStr = SecretStr('')
+    r2_bucket: str = ''
+
     # Output receiver is reachable only over the configured private Tailscale network.
     transfer_token: SecretStr = SecretStr('')
     transfer_output_dir: str = 'outputs'
