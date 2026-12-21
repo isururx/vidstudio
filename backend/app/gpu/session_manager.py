@@ -56,7 +56,11 @@ def _instance_is_running(instance: dict[str, Any]) -> bool:
 class GpuSessionManager:
     """Run a batch on one rented GPU and fail closed on output persistence."""
 
-    def __init__(self, *, client: VastLifecycleClient, database_path: str | Path):
+    def __init__(self, *, client: VastLifecycleClient, database_path: str | Path, lease_seconds: int = 120, heartbeat_seconds: int = 30):
+        if lease_seconds < 30 or heartbeat_seconds < 1 or heartbeat_seconds >= lease_seconds:
+            raise ValueError("Invalid GPU session lease/heartbeat interval.")
+        self.lease_seconds = lease_seconds
+        self.heartbeat_seconds = heartbeat_seconds
         self.client = client
         self.database_path = Path(database_path)
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
@@ -219,9 +223,9 @@ class GpuSessionManager:
         with self._connect() as db:
             db.execute(
                 """INSERT INTO gpu_batches
-                   (batch_id, offer_id, status, created_at, updated_at)
-                   VALUES (?, ?, 'provisioning', ?, ?)""",
-                (batch_id, offer_id, now, now),
+                   (batch_id, offer_id, status, created_at, updated_at, lease_owner, lease_expires_at, heartbeat_at)
+                   VALUES (?, ?, 'provisioning', ?, ?, ?, ?, ?)""",
+                (batch_id, offer_id, now, now, owner, (datetime.now(timezone.utc) + timedelta(seconds=self.lease_seconds)).isoformat(), now),
             )
             db.executemany(
                 """INSERT INTO gpu_batch_jobs
@@ -280,14 +284,14 @@ class GpuSessionManager:
         try:
             instance = await self.client.get_instance(int(instance_id))
         except Exception as exc:
-            self._set_batch(batch_id, "recovery_blocked", error=f"Could not inspect original GPU: {exc}")
+            self._set_batch(batch_id, "recovery_blocked", error=f"Could not inspect original GPU: {exc}", release_lease=True)
             raise SessionLifecycleError(
                 "Could not confirm the original GPU state; no replacement GPU was rented."
             ) from exc
         if not _instance_is_running(instance):
             self._set_batch(
                 batch_id, "recovery_blocked",
-                error="Original GPU is not explicitly reported as running; manual review required.",
+                error="Original GPU is not explicitly reported as running; manual review required.", release_lease=True,
             )
             raise SessionLifecycleError(
                 "Original GPU is not confirmed running. No replacement GPU was rented."
