@@ -65,6 +65,14 @@ async def test_orchestrator_wires_runner_and_verified_r2_uploader(monkeypatch, t
         assert kwargs["job_id"] == "job-1"
         return {"verified": True, "key": "reels/science/job-1/clip.mp4"}
 
+    class FakeComfyClient:
+        def __init__(self, base_url, timeout_seconds):
+            self.base_url = base_url
+
+        async def wait_until_ready(self, **kwargs):
+            return {"ready": True}
+
+    monkeypatch.setattr(module, "ComfyUIClient", FakeComfyClient)
     monkeypatch.setattr(module, "execute_workflow_and_download", fake_execute)
     monkeypatch.setattr(module, "upload_media_to_r2", fake_upload)
 
