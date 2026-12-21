@@ -198,7 +198,7 @@ class GpuSessionManager:
             raise SessionLifecycleError(
                 "Resume rejected: supplied job IDs/pages do not match the persisted batch."
             )
-        if snapshot["status"] not in {"failed_retryable", "running", "resuming", "destroying"}:
+        if snapshot["status"] != "failed_retryable":
             raise SessionLifecycleError(
                 f"Resume rejected for batch state '{snapshot['status']}'. Manual review required."
             )
