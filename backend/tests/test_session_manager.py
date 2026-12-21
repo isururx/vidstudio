@@ -176,12 +176,14 @@ async def test_resume_blocks_when_original_gpu_is_not_running(tmp_path):
     async def uploader(job, path):
         return {"verified": False}
 
-    with pytest.raises(SessionLifecycleError, match="No replacement GPU was rented"):
+    with pytest.raises(SessionLifecycleError, match="not verified"):
         await manager.run_batch(
             batch_id="batch-stopped", offer_id=88, jobs=[job], disk_gb=150,
             template_hash="template", port=8188, runner=runner,
             verified_uploader=uploader,
         )
+
+    with pytest.raises(SessionLifecycleError, match="No replacement GPU was rented"):
         await manager.run_batch(
             batch_id="batch-stopped", offer_id=88, jobs=[job], disk_gb=150,
             template_hash="template", port=8188, runner=runner,
