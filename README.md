@@ -75,6 +75,21 @@ Set `HF_TOKEN` in the GPU instance environment only if the selected repository r
 
 This is the first model-bootstrap slice, not yet the complete production lifecycle. The next stage must provision the GPU, run this bootstrap inside the instance, execute queued workflows, transfer and verify outputs, and only then destroy the instance.
 
+## Private output transfer with Tailscale
+
+The Windows machine is the permanent output destination. Run VidStudio's FastAPI backend on Windows and keep its transfer endpoint reachable only over your tailnet.
+
+1. Install Tailscale on Windows and sign in to the tailnet.
+2. Install Tailscale in the Vast.ai template. Create a short-lived, tagged, ephemeral auth key in the Tailscale admin console; inject it as `TAILSCALE_AUTH_KEY` in the Vast template environment. Do not commit it.
+3. Set `TRANSFER_TOKEN` in `backend/.env` to a separate long random secret. Set `TRANSFER_OUTPUT_DIR` to the local output folder.
+4. Start the backend on Windows: `uvicorn app.main:app --host 0.0.0.0 --port 8000`. Restrict Windows Firewall inbound TCP/8000 to the Tailscale interface or tailnet source range. Never port-forward this endpoint publicly.
+5. In the Vast template environment, set `VIDSTUDIO_TAILSCALE_HOST` to the Windows PC's Tailscale IP or MagicDNS name, `VIDSTUDIO_TRANSFER_TOKEN` to the same transfer token, and supply `VIDSTUDIO_JOB_ID` for the current job.
+6. After ComfyUI finishes writing outputs, run `scripts/gpu_tailscale_transfer.sh` inside the GPU instance.
+
+The receiver responds with the saved path, byte count and SHA-256. A successful HTTP response is not enough for production cleanup: the orchestrator must compare the expected output list and hashes before destroying the GPU instance. Do not destroy an instance when transfer fails.
+
+The current script transfers regular files directly under `/workspace/ComfyUI/output`. It is an integration foundation, not yet the complete automated batch lifecycle.
+
 ## Architecture
 
 - frontend/: React + Vite dashboard (planned)
