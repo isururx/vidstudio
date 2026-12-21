@@ -160,17 +160,33 @@ class GpuSessionManager:
                     raise SessionLifecycleError("GPU session lease was lost; stopping batch safely.")
 
         heartbeat_task = asyncio.create_task(pulse())
+        work_task = asyncio.create_task(self._process_jobs(
+            batch_id=batch_id, instance_id=instance_id, jobs=jobs,
+            runner=runner, verified_uploader=verified_uploader,
+        ))
         try:
-            return await self._process_jobs(
-                batch_id=batch_id, instance_id=instance_id, jobs=jobs,
-                runner=runner, verified_uploader=verified_uploader,
+            done, _ = await asyncio.wait(
+                {heartbeat_task, work_task}, return_when=asyncio.FIRST_EXCEPTION
             )
+            if heartbeat_task in done:
+                error = heartbeat_task.exception()
+                if error is not None:
+                    work_task.cancel()
+                    try:
+                        await work_task
+                    except asyncio.CancelledError:
+                        pass
+                    raise error
+            return await work_task
         finally:
             heartbeat_task.cancel()
-            try:
-                await heartbeat_task
-            except asyncio.CancelledError:
-                pass
+            if not work_task.done():
+                work_task.cancel()
+            for task in (heartbeat_task, work_task):
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
 
     def _set_job(self, batch_id: str, job_id: str, status: str, *,
                  outputs: list[dict[str, Any]] | None = None,
