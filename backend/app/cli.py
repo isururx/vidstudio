@@ -7,6 +7,7 @@ from rich.table import Table
 
 from app.config import get_settings
 from app.gpu.benchmark import run_benchmark
+from app.gpu.model_bootstrap import ModelBootstrapError, download_model_profile
 from app.gpu.schemas import CandidateTier
 from app.gpu.service import discover_ranked_offers
 
@@ -61,6 +62,21 @@ async def _offers(limit: int) -> None:
     console.print("[dim]Monthly figures are 24/7 estimates. Rental actions are not performed by this command.[/dim]")
 
 
+def _bootstrap_models(args) -> None:
+    try:
+        paths = download_model_profile(
+            comfyui_dir=args.comfyui_dir,
+            profile=args.profile,
+            include_gemma_e2b=args.include_gemma_e2b,
+        )
+    except ModelBootstrapError as exc:
+        console.print(f"[bold red]Model bootstrap failed:[/bold red] {exc}")
+        raise
+    console.print("[green]Model profile is ready.[/green]")
+    for path in paths:
+        console.print(f"  {path}")
+
+
 async def _benchmark(args) -> None:
     settings = get_settings()
     workflow_path = args.workflow or settings.benchmark_workflow_path
@@ -88,6 +104,11 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     offers = commands.add_parser("offers", help="Search and rank GPU offers (read-only)")
     offers.add_argument("--limit", type=int, default=100)
+    bootstrap = commands.add_parser("bootstrap-models", help="Download an LTX-2.5 model profile from Hugging Face")
+    bootstrap.add_argument("--comfyui-dir", required=True, help="ComfyUI root directory on the GPU instance")
+    bootstrap.add_argument("--profile", choices=["video", "video_audio", "video_enhanced"], default="video")
+    bootstrap.add_argument("--include-gemma-e2b", action="store_true")
+
     benchmark = commands.add_parser("benchmark", help="Run a controlled LTX benchmark on a temporary Vast.ai GPU")
     benchmark.add_argument("--offer-id", type=int, required=True)
     benchmark.add_argument("--workflow", type=str, default="")
@@ -96,6 +117,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.command == "offers":
         asyncio.run(_offers(args.limit))
+    elif args.command == "bootstrap-models":
+        _bootstrap_models(args)
     elif args.command == "benchmark":
         asyncio.run(_benchmark(args))
 
