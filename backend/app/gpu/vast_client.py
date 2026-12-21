@@ -10,11 +10,7 @@ class VastApiError(RuntimeError):
 
 
 class VastClient:
-    """Read-only Vast.ai marketplace client.
-
-    This client only searches offers. It intentionally has no instance
-    create, stop, or destroy methods.
-    """
+    """Vast.ai API client for offer discovery and controlled instance lifecycle."""
 
     def __init__(
         self,
@@ -28,6 +24,31 @@ class VastClient:
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout_seconds
 
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self._api_key}"}
+
+    async def _request(self, method: str, path: str, **kwargs) -> Any:
+        async with httpx.AsyncClient(timeout=self._timeout) as client:
+            response = await client.request(
+                method, f"{self._base_url}{path}", headers=self._headers(), **kwargs
+            )
+        if response.status_code >= 400:
+            detail = response.text[:500]
+            if response.status_code in (401, 403):
+                raise VastApiError(
+                    f"Vast.ai authentication/permission failure ({response.status_code}). "
+                    f"Check the API key permissions. Response: {detail}"
+                )
+            raise VastApiError(
+                f"Vast.ai API {method} {path} failed ({response.status_code}): {detail}"
+            )
+        if response.status_code == 204 or not response.content:
+            return {}
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise VastApiError("Vast.ai returned a non-JSON response.") from exc
+
     async def search_offers(self, limit: int = 100) -> list[GpuOffer]:
         """Search verified, rentable offers using Vast.ai's POST search API."""
         payload = {
@@ -39,45 +60,63 @@ class VastClient:
             "limit": max(1, min(limit, 500)),
             "type": "ondemand",
         }
-
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
-            response = await client.post(
-                f"{self._base_url}/bundles/",
-                headers={"Authorization": f"Bearer {self._api_key}"},
-                json=payload,
-            )
-
-        if response.status_code >= 400:
-            detail = response.text[:500]
-            if response.status_code in (401, 403):
-                raise VastApiError(
-                    f"Vast.ai authentication failed ({response.status_code}). "
-                    "Check that VAST_API_KEY is valid and active. "
-                    f"Response: {detail}"
-                )
-            raise VastApiError(
-                f"Vast.ai offer search failed ({response.status_code}): {detail}"
-            )
-
-        try:
-            data: Any = response.json()
-        except ValueError as exc:
-            raise VastApiError("Vast.ai returned a non-JSON response.") from exc
-
+        data = await self._request("POST", "/bundles/", json=payload)
         rows = data.get("offers", data) if isinstance(data, dict) else data
         if not isinstance(rows, list):
             raise VastApiError("Unexpected Vast.ai offer response format.")
-
         return [self._normalize_offer(row) for row in rows if isinstance(row, dict)]
+
+    async def create_instance(
+        self,
+        offer_id: int,
+        *,
+        disk_gb: int,
+        template_hash: str = "",
+        image: str = "",
+        port: int = 8188,
+        label: str = "vidstudio-benchmark",
+    ) -> int:
+        """Accept an offer. The returned new_contract field is the instance ID."""
+        if not template_hash and not image:
+            raise ValueError("Configure BENCHMARK_TEMPLATE_HASH or BENCHMARK_IMAGE.")
+        payload: dict[str, Any] = {
+            "disk": disk_gb,
+            "label": label,
+            "runtype": "ssh",
+            "target_state": "running",
+            "cancel_unavail": True,
+            "env": f"-p {port}:{port}",
+        }
+        if template_hash:
+            payload["template_hash_id"] = template_hash
+        else:
+            payload["image"] = image
+        data = await self._request("PUT", f"/asks/{offer_id}/", json=payload)
+        instance_id = data.get("new_contract") if isinstance(data, dict) else None
+        if not instance_id:
+            raise VastApiError(f"Vast.ai did not return new_contract: {data}")
+        return int(instance_id)
+
+    async def get_instance(self, instance_id: int) -> dict[str, Any]:
+        data = await self._request("GET", f"/instances/{instance_id}/")
+        if isinstance(data, dict):
+            instance = data.get("instances", data)
+            if isinstance(instance, list):
+                return instance[0] if instance else {}
+            if isinstance(instance, dict):
+                return instance
+        raise VastApiError(f"Unexpected instance response: {data}")
+
+    async def destroy_instance(self, instance_id: int) -> None:
+        """Permanently destroy an instance and its local data."""
+        await self._request("DELETE", f"/instances/{instance_id}/")
 
     @staticmethod
     def _normalize_offer(row: dict[str, Any]) -> GpuOffer:
         # Vast.ai REST returns gpu_ram and cpu_ram in MB.
         return GpuOffer(
             offer_id=int(row.get("id", row.get("ask_contract_id", 0))),
-            gpu_name=str(
-                row.get("gpu_name") or row.get("gpu_name_display") or "Unknown GPU"
-            ),
+            gpu_name=str(row.get("gpu_name") or row.get("gpu_name_display") or "Unknown GPU"),
             gpu_vram_gb=float(row.get("gpu_ram", 0) or 0) / 1024,
             system_ram_gb=float(row.get("cpu_ram", 0) or 0) / 1024,
             disk_gb=float(row.get("disk_space", 0) or 0),
