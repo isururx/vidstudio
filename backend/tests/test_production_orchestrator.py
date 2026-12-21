@@ -17,6 +17,8 @@ def settings(**overrides):
     values = {
         "vast_api_key": SecretStr("test-key"),
         "gpu_template_hash": "template",
+        "min_production_vram_gb": 16,
+        "min_system_ram_gb": 32,
         "gpu_hourly_rate_cap_usd": 0.50,
         "r2_account_id": "account",
         "r2_access_key_id": SecretStr("access"),
