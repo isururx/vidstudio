@@ -8,6 +8,7 @@ from rich.table import Table
 from app.config import get_settings
 from app.gpu.benchmark import run_benchmark
 from app.gpu.model_bootstrap import ModelBootstrapError, download_model_profile
+from app.gpu.r2_storage import R2StorageError, upload_file_to_r2
 from app.gpu.schemas import CandidateTier
 from app.gpu.service import discover_ranked_offers
 
@@ -99,6 +100,25 @@ async def _benchmark(args) -> None:
         raise
 
 
+def _upload_r2(args) -> None:
+    settings = get_settings()
+    try:
+        result = upload_file_to_r2(
+            file_path=args.file,
+            page_id=args.page_id,
+            job_id=args.job_id,
+            account_id=settings.r2_account_id,
+            access_key_id=settings.r2_access_key_id.get_secret_value(),
+            secret_access_key=settings.r2_secret_access_key.get_secret_value(),
+            bucket=settings.r2_bucket,
+        )
+    except R2StorageError as exc:
+        console.print(f"[bold red]R2 upload failed:[/bold red] {exc}")
+        raise
+    console.print("[green]Upload completed.[/green]")
+    console.print_json(json.dumps(result, indent=2))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="VidStudio command line")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -108,6 +128,11 @@ def main() -> None:
     bootstrap.add_argument("--comfyui-dir", required=True, help="ComfyUI root directory on the GPU instance")
     bootstrap.add_argument("--profile", choices=["video", "video_audio", "video_enhanced"], default="video")
     bootstrap.add_argument("--include-gemma-e2b", action="store_true")
+
+    upload = commands.add_parser("upload-r2", help="Upload a generated video to Cloudflare R2")
+    upload.add_argument("--file", required=True, help="Local video file path")
+    upload.add_argument("--page-id", required=True, help="Stable page slug, e.g. science")
+    upload.add_argument("--job-id", required=True, help="Stable generation job ID")
 
     benchmark = commands.add_parser("benchmark", help="Run a controlled LTX benchmark on a temporary Vast.ai GPU")
     benchmark.add_argument("--offer-id", type=int, required=True)
@@ -119,6 +144,8 @@ def main() -> None:
         asyncio.run(_offers(args.limit))
     elif args.command == "bootstrap-models":
         _bootstrap_models(args)
+    elif args.command == "upload-r2":
+        _upload_r2(args)
     elif args.command == "benchmark":
         asyncio.run(_benchmark(args))
 
