@@ -11,7 +11,7 @@ from redis.exceptions import RedisError
 from app.config import get_settings
 from app.gpu.production_orchestrator import build_orchestrator
 from app.gpu.schemas import OfferSearchResponse, GpuOffer
-from app.gpu.offer_search import OfferSearchLimitError, search_vast_offers
+from app.gpu.offer_search import OfferSearchLimitError, OfferSearchManager, search_vast_offers
 from app.gpu.transfer_service import TransferError, receive_output_stream
 from app.gpu.vast_client import VastApiError
 from app.gpu.session_manager import SessionLifecycleError
@@ -45,6 +45,17 @@ async def gpu_offers(limit: int = Query(default=100, ge=1, le=100)):
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return OfferSearchResponse(count=len(offers), offers=offers)
 
+
+
+@app.get('/api/gpu/offers/budget')
+async def gpu_offer_search_budget():
+    manager = OfferSearchManager(
+        settings.gpu_session_database_path,
+        daily_search_limit=settings.vast_search_daily_limit,
+        daily_row_limit=settings.vast_search_daily_row_limit,
+        cache_ttl_seconds=settings.vast_search_cache_ttl_seconds,
+    )
+    return manager.usage()
 
 
 
