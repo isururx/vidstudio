@@ -97,7 +97,7 @@ async def start_gpu_provisioning(selection_id: str):
         offer_id = selection.get('selected_offer_id')
         if not offer_id:
             raise HTTPException(status_code=409, detail='Select a GPU offer before provisioning.')
-        store = InstanceProvisioningStore(settings.gpu_session_database_path, timeout_seconds=360)
+        store = InstanceProvisioningStore(settings.gpu_session_database_path, timeout_seconds=960)
         session = store.create(int(offer_id))
         task = provision_gpu_instance.apply_async(kwargs={'session_id': session['session_id'], 'offer_id': int(offer_id)}, task_id=f"provision-{session['session_id']}")
         return {**session, 'task_id': task.id}
@@ -196,6 +196,35 @@ async def submit_batch(request: BatchSubmitRequest):
     finally:
         redis_client.close()
     return BatchSubmitResponse(batch_id=request.batch_id, task_id=task.id, status='queued')
+
+
+@app.get('/api/media/presign')
+async def presign_media_download(key: str = Query(min_length=1, max_length=1024)):
+    """Return a short-lived signed R2 URL for a verified generated video."""
+    if not key.startswith("reels/") or ".." in Path(key).parts or "\\" in key:
+        raise HTTPException(status_code=400, detail="Invalid media object key.")
+    if not all((settings.r2_account_id, settings.r2_access_key_id.get_secret_value(),
+                settings.r2_secret_access_key.get_secret_value(), settings.r2_bucket)):
+        raise HTTPException(status_code=503, detail="R2 storage is not configured.")
+    import boto3
+    from botocore.config import Config
+    client = boto3.client(
+        "s3",
+        endpoint_url=f"https://{settings.r2_account_id}.r2.cloudflarestorage.com",
+        aws_access_key_id=settings.r2_access_key_id.get_secret_value(),
+        aws_secret_access_key=settings.r2_secret_access_key.get_secret_value(),
+        region_name="auto",
+        config=Config(signature_version="s3v4"),
+    )
+    try:
+        url = client.generate_presigned_url(
+            "get_object",
+            Params={"Bucket": settings.r2_bucket, "Key": key},
+            ExpiresIn=settings.r2_presigned_url_expiry_seconds,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Could not create a secure media download link.") from exc
+    return {"url": url, "expires_in": settings.r2_presigned_url_expiry_seconds}
 
 
 @app.get('/api/jobs/batches/{batch_id}')
