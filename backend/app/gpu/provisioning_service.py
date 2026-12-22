@@ -92,6 +92,7 @@ async def provision_and_verify(*, session_id: str, offer_id: int, settings: Sett
                      details={"comfyui": "ready", "ltx_models": "verified_in_comfyui_object_info",
                               "elapsed_seconds": round(time.monotonic() - started, 1),
                               "readiness_note": "Model files must be preloaded in the template; this check verifies ComfyUI's model choices."})
+        daily.release_batch(instance_id)
         return store.get(session_id)
     except Exception as exc:
         if instance_id is not None:
