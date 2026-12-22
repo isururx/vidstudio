@@ -14,6 +14,8 @@ from app.gpu.schemas import OfferSearchResponse
 from app.gpu.service import discover_ranked_offers
 from app.gpu.transfer_service import TransferError, receive_output_stream
 from app.gpu.vast_client import VastApiError
+from app.gpu.session_manager import SessionLifecycleError
+from app.gpu.cost_ledger import GpuCostLedger
 from app.jobs.schemas import BatchSubmitRequest, BatchSubmitResponse
 from app.worker.celery_app import celery_app
 from app.worker.tasks import run_gpu_batch
@@ -36,6 +38,34 @@ async def gpu_offers(limit: int = Query(default=100, ge=1, le=500)):
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return OfferSearchResponse(count=len(offers), offers=offers)
 
+
+
+@app.post('/api/gpu/instances/{instance_id}/shutdown')
+async def shutdown_gpu_instance(instance_id: int):
+    """Manually request safe shutdown of a persisted Vast.ai GPU instance."""
+    if instance_id <= 0:
+        raise HTTPException(status_code=400, detail='Invalid GPU instance ID.')
+    try:
+        orchestrator = build_orchestrator(settings)
+        result = await orchestrator.session_manager.shutdown_instance(instance_id)
+        return result
+    except SessionLifecycleError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail='Could not safely shut down GPU instance.') from exc
+
+
+@app.get('/api/gpu/budget')
+async def gpu_budget():
+    """Return the durable monthly GPU cost ledger summary."""
+    try:
+        ledger = GpuCostLedger(
+            settings.gpu_session_database_path,
+            monthly_budget_usd=settings.max_monthly_gpu_budget_usd,
+        )
+        return ledger.summary()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail='Could not read GPU budget ledger.') from exc
 
 @app.post('/api/jobs/batches', response_model=BatchSubmitResponse, status_code=202)
 async def submit_batch(request: BatchSubmitRequest):
