@@ -10,7 +10,7 @@ from redis.exceptions import RedisError
 
 from app.config import get_settings
 from app.gpu.production_orchestrator import build_orchestrator
-from app.gpu.schemas import OfferSearchResponse
+from app.gpu.schemas import OfferSearchResponse, GpuOffer
 from app.gpu.service import discover_ranked_offers
 from app.gpu.transfer_service import TransferError, receive_output_stream
 from app.gpu.vast_client import VastApiError
@@ -48,7 +48,7 @@ async def gpu_offers(limit: int = Query(default=100, ge=1, le=500)):
 async def create_gpu_selection():
     """Create a 60-second GPU offer selection; the recommendation is auto-picked on expiry."""
     try:
-        offers = await build_orchestrator(settings).vast_client.search_offers(limit=500)
+        offers = await build_orchestrator(settings).vast_client.search_offers(limit=100)
         eligible = [
             offer for offer in offers
             if offer.gpu_vram_gb >= settings.min_production_vram_gb
@@ -98,7 +98,10 @@ async def start_gpu_provisioning(selection_id: str):
         if not offer_id:
             raise HTTPException(status_code=409, detail='Select a GPU offer before provisioning.')
         store = InstanceProvisioningStore(settings.gpu_session_database_path, timeout_seconds=960)
-        session = store.create(int(offer_id))
+        selected_offer = next((item for item in selection.get('offers', []) if int(item['offer_id']) == int(offer_id)), None)
+        if selected_offer is None:
+            raise HTTPException(status_code=409, detail='Selected GPU offer is missing from its saved selection snapshot.')
+        session = store.create(int(offer_id), offer_snapshot=selected_offer)
         task = provision_gpu_instance.apply_async(kwargs={'session_id': session['session_id'], 'offer_id': int(offer_id)}, task_id=f"provision-{session['session_id']}")
         return {**session, 'task_id': task.id}
     except HTTPException:
