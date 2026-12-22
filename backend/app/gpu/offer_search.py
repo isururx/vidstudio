@@ -122,7 +122,7 @@ class OfferSearchManager:
 
 async def search_vast_offers(settings: Settings, *, limit: int = 100) -> list[GpuOffer]:
     manager = OfferSearchManager(
-        settings.gpu_session_database_path,
+        settings.vast_search_database_path,
         daily_search_limit=settings.vast_search_daily_limit,
         daily_row_limit=settings.vast_search_daily_row_limit,
         cache_ttl_seconds=settings.vast_search_cache_ttl_seconds,
