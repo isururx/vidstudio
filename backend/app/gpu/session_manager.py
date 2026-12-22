@@ -276,6 +276,44 @@ class GpuSessionManager:
             )
             raise
 
+
+    async def shutdown_instance(self, instance_id: int) -> dict[str, Any]:
+        """Manually shut down a persisted GPU only when no batch is actively using it."""
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute(
+                "SELECT batch_id, status FROM gpu_batches WHERE instance_id=?",
+                (instance_id,),
+            ).fetchall()
+            if not rows:
+                db.rollback()
+                raise SessionLifecycleError("No VidStudio batch is associated with this GPU instance.")
+            active = [row["batch_id"] for row in rows
+                      if row["status"] in {"provisioning", "running", "resuming", "destroying"}]
+            if active:
+                db.rollback()
+                raise SessionLifecycleError(
+                    "GPU shutdown refused: active batch work or cleanup is in progress."
+                )
+            db.commit()
+
+        # Re-check provider state before issuing a destructive request.
+        instance = await self.client.get_instance(instance_id)
+        if not _instance_is_running(instance):
+            raise SessionLifecycleError(
+                "GPU is not explicitly reported as running; no shutdown request was sent."
+            )
+        await self.client.destroy_instance(instance_id)
+        now = _now()
+        with self._connect() as db:
+            db.execute(
+                """UPDATE gpu_batches SET status='manually_stopped', error=NULL,
+                   updated_at=?, lease_owner=NULL, lease_expires_at=NULL
+                   WHERE instance_id=? AND status IN ('failed_retryable','recovery_blocked')""",
+                (now, instance_id),
+            )
+        return {"instance_id": instance_id, "status": "manually_stopped"}
+
     async def _resume_existing_batch(
         self, *, batch_id: str, offer_id: int, jobs: list[BatchJob],
         runner: Runner, verified_uploader: VerifiedUploader, lease_owner: str,
