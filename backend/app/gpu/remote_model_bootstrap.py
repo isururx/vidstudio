@@ -37,7 +37,7 @@ import json, os, sys, time
 from pathlib import Path
 from huggingface_hub import hf_hub_download
 root = Path(sys.argv[1]).expanduser()
-token = os.environ.get("HF_TOKEN")
+token = sys.stdin.readline().strip()
 items = json.loads(sys.argv[2])
 for index, item in enumerate(items, 1):
     target = root / "models"
@@ -55,7 +55,10 @@ for index, item in enumerate(items, 1):
             host, port=int(port), username=username, client_keys=[private_key_path],
             known_hosts=None, connect_timeout=min(30, timeout_seconds),
         ) as conn:
-            proc = await conn.create_process(command, env={"HF_TOKEN": hf_token})
+            proc = await conn.create_process(command)
+            proc.stdin.write(hf_token + "\\n")
+            await proc.stdin.drain()
+            proc.stdin.write_eof()
             progress: list[dict[str, Any]] = []
             async def read_stdout():
                 async for line in proc.stdout:
