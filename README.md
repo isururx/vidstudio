@@ -55,9 +55,9 @@ Redis SET-NX submission keys prevent duplicate API submissions for the same batc
 - The selected offer is rechecked against the live marketplace and configured hourly, VRAM, RAM and disk limits.
 - Outputs are uploaded to Cloudflare R2 and verified by object size and SHA-256 metadata.
 - The GPU is destroyed only after all outputs have verified successfully.
-- Generation, download, upload or verification failures preserve the instance ID and do not trigger automatic GPU destruction.
+- Generation, download, upload or verification failures preserve the instance ID and do not trigger automatic GPU destruction.\n- Failed batches can be resumed on the original, explicitly running instance; completed uploads are skipped.\n- Expired worker leases can be reclaimed without renting a replacement GPU.
 
-**Important recovery limitation:** automatic Celery retries are disabled. The current SQLite session manager rejects an existing batch ID and cannot resume a partially completed batch. If a worker dies after a GPU is provisioned, inspect the batch record and Vast.ai instance before taking action. Do not resubmit the same batch or destroy the instance until its outputs are accounted for. A dedicated resume/reconciliation implementation is the next safety milestone.
+**Recovery safety:** retries are bounded and recovery always targets the original persisted instance. If the original instance cannot be confirmed running, recovery is blocked rather than silently renting another GPU. Batches interrupted before the instance ID is durably recorded require manual review.
 
 Redis is not the durable source of GPU lifecycle truth; the SQLite session database is. Back up that database and keep it on persistent storage shared by the API and worker. Do not run multiple workers against separate local copies.
 
