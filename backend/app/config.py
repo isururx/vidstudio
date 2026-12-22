@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     gpu_disk_gb: int = Field(default=150, ge=20)
     gpu_hourly_rate_cap_usd: float = Field(default=0.50, ge=0)
     gpu_session_database_path: str = 'data/gpu_sessions.sqlite3'
+    gpu_idle_timeout_seconds: int = Field(default=300, ge=30, le=3600)
+    gpu_session_timezone: str = 'Asia/Colombo'
+    gpu_daily_cutoff_time: str = '23:15'
     comfyui_port: int = Field(default=8188, ge=1, le=65535)
     comfyui_http_timeout_seconds: float = Field(default=300, gt=0)
     comfyui_startup_timeout_seconds: int = Field(default=900, ge=30, le=3600)
