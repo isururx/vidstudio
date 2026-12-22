@@ -30,6 +30,7 @@ export default function App() {
   const [batch, setBatch] = useState(null);
   const [provisioning, setProvisioning] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+  const [mediaUrls, setMediaUrls] = useState({});
   const polling = useRef(false);
 
   const loadSelection = useCallback(async () => {
@@ -148,6 +149,22 @@ export default function App() {
     (job.outputs || []).map(output => ({ ...output, job_id: job.job_id })),
   );
 
+  useEffect(() => {
+    let active = true;
+    const outputs = allOutputs.filter(output => output.key && !mediaUrls[output.key]);
+    if (!outputs.length) return undefined;
+    (async () => {
+      const entries = await Promise.all(outputs.map(async output => {
+        try {
+          const result = await api(`/api/media/presign?key=${encodeURIComponent(output.key)}`);
+          return [output.key, result.url];
+        } catch { return [output.key, null]; }
+      }));
+      if (active) setMediaUrls(current => ({ ...current, ...Object.fromEntries(entries) }));
+    })();
+    return () => { active = false; };
+  }, [allOutputs, mediaUrls]);
+
   return <main className="shell">
     <header className="topbar">
       <div className="brand"><span className="brand-mark">V</span><div><strong>VidStudio</strong><small>AI VIDEO STUDIO</small></div></div>
@@ -182,11 +199,11 @@ export default function App() {
         <div className="job-head"><div><p className="eyebrow">GPU INSTANCE CREATION</p><h2>{provisioning?.status === 'failed' ? 'Provisioning failed' : 'Preparing your GPU'}</h2><p className="job-id">Session {provisioning?.session_id || 'starting…'}</p></div><span className="status-pill">{provisioning?.status || 'starting'}</span></div>
         <div className="progress-track"><span className={provisioning?.status === 'failed' ? 'progress-failed' : 'progress-active'} style={{width: `${provisioning?.progress || 4}%`}} /></div>
         <h3>{String(provisioning?.stage || 'queueing').replaceAll('_',' ')}</h3>
-        <p className="field-help">Six-minute maximum for instance startup and LTX-2.5 readiness. GPU offer network must advertise at least 600 Mbps upload and download.</p>
+        <p className="field-help">Instance creation: maximum 6 minutes. Hugging Face LTX-2.5 model download: maximum 10 minutes. GPU offer must advertise at least 600 Mbps upload and download.</p>
         <div className="job-line"><span>Vast.ai instance</span><b>{provisioning?.instance_id || 'Waiting for allocation'}</b></div>
         <div className="job-line"><span>Offer download</span><b>{provisioning?.details?.offer_download_mbps ?? 'Checking'} Mbps</b></div>
         <div className="job-line"><span>Offer upload</span><b>{provisioning?.details?.offer_upload_mbps ?? 'Checking'} Mbps</b></div>
-        <div className="job-line"><span>ComfyUI / LTX-2.5</span><b>{provisioning?.details?.comfyui || 'Not verified'}</b></div>
+        <div className="job-line"><span>ComfyUI / LTX-2.5</span><b>{provisioning?.details?.comfyui || (provisioning?.stage === 'checking_ltx_models' ? 'Checking model files' : 'Not verified')}</b></div>
         {provisioning?.error && <p className="field-help" role="alert">{provisioning.error}</p>}
         {provisioning?.status === 'failed' && <button className="new-job" onClick={loadSelection}>Choose another GPU</button>}
       </section> : <>
@@ -208,7 +225,7 @@ export default function App() {
         <div className="progress-track"><span className={TERMINAL.has(batch.status) ? (batch.status === 'completed' ? 'progress-done' : 'progress-failed') : 'progress-active'} /></div>
         <p className="field-help">VidStudio keeps checking the worker. The GPU is retained until generated files are verified in R2; idle shutdown happens after the configured grace period.</p>
         {(batch.jobs || []).map(job => <div className="job-line" key={job.job_id}><span>{job.job_id}</span><b>{String(job.status).replaceAll('_', ' ')}</b>{job.error && <small>{job.error}</small>}</div>)}
-        {allOutputs.length > 0 && <div className="outputs"><h3>Verified R2 outputs</h3>{allOutputs.map((output, i) => <div className="output-item" key={output.key || i}><div><b>{output.key || 'Stored output'}</b><small>{output.size_bytes ? `${(output.size_bytes / 1024 / 1024).toFixed(1)} MB` : ''} · SHA-256 verified</small></div><button type="button" className="refresh" onClick={() => navigator.clipboard?.writeText(output.key || '')}>Copy key</button></div>)}</div>}
+        {allOutputs.length > 0 && <div className="outputs"><h3>Your generated videos</h3>{allOutputs.map((output, i) => <div className="output-item" key={output.key || i}><div><b>{output.key || 'Stored output'}</b><small>{output.size_bytes ? `${(output.size_bytes / 1024 / 1024).toFixed(1)} MB` : ''} · SHA-256 verified</small>{mediaUrls[output.key] && <div className="video-preview"><video controls preload="metadata" src={mediaUrls[output.key]} /><a className="download-link" href={mediaUrls[output.key]} download>↓ Download video</a></div>}{output.key && !mediaUrls[output.key] && <small>Preparing secure video link…</small>}</div><button type="button" className="refresh" onClick={() => navigator.clipboard?.writeText(output.key || '')}>Copy key</button></div>)}</div>}
         {TERMINAL.has(batch.status) && <button className="new-job" onClick={() => { setBatch(null); setWorkflowText(''); }}>Create another video</button>}
       </section>}
       </>}
