@@ -77,3 +77,11 @@ class InstanceProvisioningStore:
             "deadline_at": row["deadline_at"], "updated_at": row["updated_at"],
             "error": row["error"], "details": json.loads(row["details_json"]),
         }
+
+
+    def latest_ready(self) -> dict[str, Any] | None:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT session_id FROM gpu_provisioning WHERE status='ready' ORDER BY updated_at DESC LIMIT 1"
+            ).fetchone()
+        return self.get(row["session_id"]) if row else None
