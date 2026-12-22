@@ -58,51 +58,98 @@ class DailyGpuSessionManager:
             raise SessionLifecycleError("Daily GPU cutoff reached; new batches are no longer accepted.")
         today = self._date()
         now = self._now().isoformat()
+
+        # Claim today's session row before making any provider call. BEGIN
+        # IMMEDIATE serializes competing Celery workers across processes.
+        creator = False
+        instance_id = None
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT * FROM gpu_daily_sessions WHERE session_date=?", (today,)).fetchone()
-            if row and row["status"] == "running":
-                instance_id = int(row["instance_id"])
-                db.execute("""UPDATE gpu_daily_sessions SET active_batches=active_batches+1,
-                    last_activity_at=?, idle_deadline=NULL WHERE session_date=?""", (now, today))
+            row = db.execute(
+                "SELECT * FROM gpu_daily_sessions WHERE session_date=?", (today,)
+            ).fetchone()
+            if row is None:
+                db.execute(
+                    """INSERT INTO gpu_daily_sessions
+                       (session_date,instance_id,offer_id,hourly_rate_usd,status,
+                        active_batches,last_activity_at,idle_deadline,ended_at)
+                       VALUES (?, -1, ?, ?, 'provisioning', 1, ?, NULL, NULL)""",
+                    (today, offer_id, hourly_rate_usd, now),
+                )
                 db.commit()
-                try:
-                    state = await self.client.get_instance(instance_id)
-                except Exception:
-                    raise SessionLifecycleError("Could not verify the existing daily GPU; refusing to rent a replacement.")
-                if not _instance_is_running(state):
-                    raise SessionLifecycleError("Existing daily GPU is not running; manual recovery is required.")
-                return instance_id
-            db.rollback()
+                creator = True
+            elif row["status"] == "running":
+                instance_id = int(row["instance_id"])
+                db.execute(
+                    """UPDATE gpu_daily_sessions SET active_batches=active_batches+1,
+                       last_activity_at=?, idle_deadline=NULL
+                       WHERE session_date=? AND status='running'""",
+                    (now, today),
+                )
+                db.commit()
+            elif row["status"] == "provisioning":
+                db.rollback()
+                raise SessionLifecycleError(
+                    "Daily GPU provisioning is already owned by another worker; retry this batch shortly."
+                )
+            else:
+                db.rollback()
+                raise SessionLifecycleError(
+                    f"Today's GPU session is {row['status']}; refusing an unsafe second rental."
+                )
 
-        # Reserve the first minute in the ledger before creating a paid instance.
-        # The ledger's SQLite transaction prevents concurrent callers from passing
-        # the budget check against the same remaining balance.
-        projected = self.ledger.summary()
-        if projected["remaining_usd"] + 1e-9 < hourly_rate_usd / 60.0:
-            raise BudgetExceeded("Insufficient monthly GPU budget for the first minute.")
-        instance_id = await self.client.create_instance(
-            offer_id, disk_gb=disk_gb, template_hash=template_hash,
-            image=image, port=port, label=f"vidstudio-daily-{today}",
-        )
+        if not creator:
+            try:
+                state = await self.client.get_instance(instance_id)
+            except Exception as exc:
+                self.release_batch(instance_id)
+                raise SessionLifecycleError(
+                    "Could not verify the existing daily GPU; refusing to rent a replacement."
+                ) from exc
+            if not _instance_is_running(state):
+                self.release_batch(instance_id)
+                raise SessionLifecycleError(
+                    "Existing daily GPU is not running; manual recovery is required."
+                )
+            return instance_id
+
+        # The durable provisioning row prevents another worker from creating a
+        # second instance while this provider request is in flight.
+        instance_id = None
         try:
-            self.ledger.start_instance(instance_id=instance_id, batch_id=batch_id,
-                                       offer_id=offer_id, hourly_rate_usd=hourly_rate_usd)
+            instance_id = await self.client.create_instance(
+                offer_id, disk_gb=disk_gb, template_hash=template_hash,
+                image=image, port=port, label=f"vidstudio-daily-{today}",
+            )
+            self.ledger.start_instance(
+                instance_id=instance_id, batch_id=batch_id,
+                offer_id=offer_id, hourly_rate_usd=hourly_rate_usd,
+            )
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                db.execute("""INSERT OR REPLACE INTO gpu_daily_sessions
-                    (session_date,instance_id,offer_id,hourly_rate_usd,status,
-                     active_batches,last_activity_at,idle_deadline,ended_at)
-                    VALUES (?,?,?,?, 'running',1,?,NULL,NULL)""",
-                    (today, instance_id, offer_id, hourly_rate_usd, now))
+                db.execute(
+                    """UPDATE gpu_daily_sessions SET instance_id=?, status='running',
+                       last_activity_at=? WHERE session_date=? AND status='provisioning'""",
+                    (instance_id, self._now().isoformat(), today),
+                )
                 db.commit()
+            return instance_id
         except Exception:
-            # Never silently orphan a paid instance if durable registration fails.
-            try:
-                await self.client.destroy_instance(instance_id)
-            finally:
-                raise
-        return instance_id
+            # If creation succeeded but durable registration failed, make a best
+            # effort to stop billing. Keep a failed row so another worker cannot
+            # blindly create a replacement while the outcome is uncertain.
+            if instance_id is not None:
+                try:
+                    await self.client.destroy_instance(instance_id)
+                    self.ledger.end_instance(instance_id)
+                except Exception:
+                    pass
+            with self._connect() as db:
+                db.execute(
+                    "UPDATE gpu_daily_sessions SET status='provision_failed' WHERE session_date=? AND status='provisioning'",
+                    (today,),
+                )
+            raise
 
 
     async def attach_existing(self, instance_id: int) -> bool:
@@ -141,17 +188,45 @@ class DailyGpuSessionManager:
             if row["active_batches"] > 0 or not (cutoff_reached or deadline_passed):
                 db.rollback()
                 return {"status": "still_in_use" if row["active_batches"] else "idle_grace"}
-            db.execute("UPDATE gpu_daily_sessions SET status='stopping' WHERE session_date=?", (today,))
+            instance_id = int(row["instance_id"])
+            # Reconcile against durable batch state as a second safety barrier:
+            # counters alone are not sufficient after a worker crash.
+            try:
+                active_rows = db.execute(
+                    """SELECT COUNT(*) AS n FROM gpu_batches
+                       WHERE instance_id=? AND status IN
+                       ('provisioning','running','resuming','destroying')""",
+                    (instance_id,),
+                ).fetchone()
+                if active_rows and active_rows["n"]:
+                    db.rollback()
+                    return {"status": "still_in_use"}
+            except sqlite3.OperationalError:
+                # A deployment without the batch table must fail closed.
+                db.rollback()
+                return {"status": "batch_state_unavailable"}
+            db.execute("UPDATE gpu_daily_sessions SET status='stopping' WHERE session_date=? AND status='running'", (today,))
             db.commit()
-        # A second active-batch check is performed by the caller's shared
-        # session manager before invoking this cleanup in production wiring.
-        instance_id = int(row["instance_id"])
-        state = await self.client.get_instance(instance_id)
-        if _instance_is_running(state):
-            await self.client.destroy_instance(instance_id)
+
+        try:
+            state = await self.client.get_instance(instance_id)
+            if _instance_is_running(state):
+                await self.client.destroy_instance(instance_id)
+            else:
+                # Do not claim success or close billing without provider proof.
+                raise SessionLifecycleError("Vast did not confirm the GPU as running; manual reconciliation required.")
+        except Exception:
+            with self._connect() as db:
+                db.execute(
+                    """UPDATE gpu_daily_sessions SET status='running',
+                       idle_deadline=? WHERE session_date=? AND status='stopping'""",
+                    ((self._now() + timedelta(seconds=self.idle_timeout_seconds)).isoformat(), today),
+                )
+            raise
+
         ended = self._now().isoformat()
         with self._connect() as db:
-            db.execute("UPDATE gpu_daily_sessions SET status='stopped',ended_at=? WHERE session_date=?",
+            db.execute("UPDATE gpu_daily_sessions SET status='stopped',ended_at=? WHERE session_date=? AND status='stopping'",
                        (ended, today))
         self.ledger.end_instance(instance_id)
         return {"status": "stopped", "instance_id": instance_id}
