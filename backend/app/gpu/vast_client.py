@@ -106,6 +106,11 @@ class VastClient:
                 return instance[0] if instance else {}
             if isinstance(instance, dict):
                 return instance
+            if instance is None:
+                # Vast returns {"instances": null} when the contract no longer
+                # exists. Return an empty state so lifecycle code can reconcile
+                # the stale local record instead of treating it as a parser bug.
+                return {}
         raise VastApiError(f"Unexpected instance response: {data}")
 
     async def destroy_instance(self, instance_id: int) -> None:
