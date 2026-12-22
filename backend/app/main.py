@@ -16,6 +16,7 @@ from app.gpu.transfer_service import TransferError, receive_output_stream
 from app.gpu.vast_client import VastApiError
 from app.gpu.session_manager import SessionLifecycleError
 from app.gpu.cost_ledger import GpuCostLedger
+from app.gpu.offer_selection import GpuOfferSelection, GpuSelectionError
 from app.jobs.schemas import BatchSubmitRequest, BatchSubmitResponse
 from app.worker.celery_app import celery_app
 from app.worker.tasks import run_gpu_batch
@@ -39,6 +40,49 @@ async def gpu_offers(limit: int = Query(default=100, ge=1, le=500)):
     return OfferSearchResponse(count=len(offers), offers=offers)
 
 
+
+
+@app.post('/api/gpu/selections')
+async def create_gpu_selection():
+    """Create a 60-second GPU offer selection; the recommendation is auto-picked on expiry."""
+    try:
+        offers = await build_orchestrator(settings).vast_client.search_offers(limit=500)
+        eligible = [
+            offer for offer in offers
+            if offer.gpu_vram_gb >= settings.min_production_vram_gb
+            and offer.system_ram_gb >= settings.min_system_ram_gb
+            and offer.disk_gb >= settings.gpu_disk_gb
+            and offer.dph_total <= settings.gpu_hourly_rate_cap_usd
+        ]
+        if not eligible:
+            raise HTTPException(status_code=404, detail='No GPU offers meet the configured production requirements.')
+        recommended = sorted(
+            eligible, key=lambda offer: (offer.dph_total, -offer.gpu_vram_gb, -float(offer.reliability or 0))
+        )[0]
+        selection = GpuOfferSelection(settings.gpu_session_database_path, timeout_seconds=60)
+        result = selection.create(eligible, recommended_offer_id=recommended.offer_id)
+        result['recommended_offer'] = recommended.model_dump()
+        return result
+    except HTTPException:
+        raise
+    except (VastApiError, GpuSelectionError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get('/api/gpu/selections/{selection_id}')
+async def get_gpu_selection(selection_id: str):
+    try:
+        return GpuOfferSelection(settings.gpu_session_database_path).get(selection_id)
+    except GpuSelectionError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post('/api/gpu/selections/{selection_id}/choose')
+async def choose_gpu_offer(selection_id: str, offer_id: int = Query(gt=0)):
+    try:
+        return GpuOfferSelection(settings.gpu_session_database_path).choose(selection_id, offer_id)
+    except GpuSelectionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.get('/api/gpu/instances/{instance_id}')
