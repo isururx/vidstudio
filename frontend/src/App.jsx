@@ -172,7 +172,7 @@ export default function App() {
         {(session?.offers || []).map(offer => <article className={offer.offer_id === session.recommended_offer_id ? 'gpu-card recommended' : 'gpu-card'} key={offer.offer_id}>
           {offer.offer_id === session.recommended_offer_id && <span className="recommend-tag">✦ RECOMMENDED</span>}
           <div className="gpu-title"><div className="gpu-icon">▥</div><div><h3>{offer.gpu_name}</h3><small>Vast.ai offer #{offer.offer_id}</small></div></div>
-          <div className="metrics"><div><b>{offer.gpu_vram_gb} GB</b><small>GPU VRAM</small></div><div><b>{offer.system_ram_gb} GB</b><small>SYSTEM RAM</small></div><div><b>{offer.disk_gb} GB</b><small>DISK</small></div></div>
+          <div className="metrics"><div><b>{offer.gpu_vram_gb} GB</b><small>GPU VRAM</small></div><div><b>{offer.system_ram_gb} GB</b><small>SYSTEM RAM</small></div><div><b>{offer.disk_gb} GB</b><small>DISK</small></div></div><div className="network-metrics"><span>↓ {offer.inet_down_mbps ?? '—'} Mbps</span><span>↑ {offer.inet_up_mbps ?? '—'} Mbps</span><small>Advertised network · 600 Mbps minimum each</small></div>
           <div className="card-bottom"><div><strong>{money(offer.dph_total)}<small>/hr</small></strong><small>Estimated rental rate</small></div><button disabled={busy || seconds <= 0} onClick={() => resolve(offer.offer_id)}>Use this GPU</button></div>
         </article>)}
       </section>
@@ -202,7 +202,7 @@ export default function App() {
         <label className="field-label" htmlFor="workflow">ComfyUI API workflow JSON</label>
         <textarea id="workflow" value={workflowText} onChange={e => setWorkflowText(e.target.value)} placeholder={'Paste the API-format workflow exported from ComfyUI…\n\n{\n  "1": { "class_type": "…" , "inputs": { … } }\n}'} rows={14} spellCheck="false" required />
         <p className="field-help">Use ComfyUI's API-format workflow export (not the regular UI workflow). The workflow must already contain the LTX-2.5 nodes and model settings. VidStudio submits it unchanged.</p>
-        <div className="submit-row"><div><b>GPU rental starts only after submission.</b><small>One job · Verified upload to Cloudflare R2 · Daily warm GPU reuse</small></div><button type="submit" disabled={submitting || !workflowText.trim()}>{submitting ? 'Submitting…' : 'Generate video →'}</button></div>
+        <div className="submit-row"><div><b>GPU instance is already running.</b><small>One job · Verified upload to Cloudflare R2 · Daily warm GPU reuse</small></div><button type="submit" disabled={submitting || !workflowText.trim()}>{submitting ? 'Submitting…' : 'Generate video →'}</button></div>
       </form> : <section className="job-panel">
         <div className="job-head"><div><p className="eyebrow">PRODUCTION JOB</p><h2>Generation progress</h2><p className="job-id">{batch.batch_id}</p></div><span className={`status-pill status-${String(batch.status).toLowerCase()}`}>{String(batch.status).replaceAll('_', ' ')}</span></div>
         <div className="progress-track"><span className={TERMINAL.has(batch.status) ? (batch.status === 'completed' ? 'progress-done' : 'progress-failed') : 'progress-active'} /></div>
