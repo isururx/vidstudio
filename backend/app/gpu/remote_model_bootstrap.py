@@ -49,7 +49,31 @@ for index, item in enumerate(items, 1):
     print(json.dumps({"event":"model_downloaded","index":index,"total":len(items),"filename":item["filename"],"size_bytes":p.stat().st_size}), flush=True)
 '''
     items = [{"repo_id": f.repo_id, "filename": f"{f.directory}/{f.filename}"} for f in files]
-    command = "python -u -c " + shlex.quote(remote_script) + " " + shlex.quote(comfyui_dir) + " " + shlex.quote(json.dumps(items))
+    # Vast templates do not consistently expose a `python` command in
+    # non-interactive SSH sessions. Prefer the ComfyUI virtualenv, then common
+    # system interpreters, and fail with a useful diagnostic if none has
+    # huggingface_hub installed.
+    script_arg = shlex.quote(remote_script)
+    root_arg = shlex.quote(comfyui_dir)
+    items_arg = shlex.quote(json.dumps(items))
+    command = (
+        "set -eu; "
+        "for PY in "
+        "/workspace/ComfyUI/.venv/bin/python "
+        "/workspace/ComfyUI/venv/bin/python "
+        "/venv/main/bin/python "
+        "/opt/venv/bin/python "
+        "/usr/local/bin/python3 "
+        "/usr/bin/python3 "
+        "python3 python; do "
+        "if command -v \"$PY\" >/dev/null 2>&1 && "
+        "\"$PY\" -c 'import huggingface_hub' >/dev/null 2>&1; then "
+        "exec \"$PY\" -u -c " + script_arg + " " + root_arg + " " + items_arg + "; "
+        "fi; "
+        "done; "
+        "echo 'No Python interpreter with huggingface_hub found. Checked ComfyUI and common Python paths.' >&2; "
+        "exit 127"
+    )
     try:
         async with asyncssh.connect(
             host, port=int(port), username=username, client_keys=[private_key_path],
