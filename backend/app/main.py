@@ -50,7 +50,7 @@ async def gpu_offers(limit: int = Query(default=100, ge=1, le=100)):
 @app.get('/api/gpu/offers/budget')
 async def gpu_offer_search_budget():
     manager = OfferSearchManager(
-        settings.gpu_session_database_path,
+        settings.vast_search_database_path,
         daily_search_limit=settings.vast_search_daily_limit,
         daily_row_limit=settings.vast_search_daily_row_limit,
         cache_ttl_seconds=settings.vast_search_cache_ttl_seconds,
