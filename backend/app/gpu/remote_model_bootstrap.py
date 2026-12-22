@@ -56,7 +56,7 @@ for index, item in enumerate(items, 1):
             known_hosts=None, connect_timeout=min(30, timeout_seconds),
         ) as conn:
             proc = await conn.create_process(command)
-            proc.stdin.write(hf_token + "\\n")
+            proc.stdin.write(hf_token + "\n")
             await proc.stdin.drain()
             proc.stdin.write_eof()
             progress: list[dict[str, Any]] = []
