@@ -22,4 +22,10 @@ celery_app.conf.update(
     task_track_started=True,
     task_time_limit=60 * 60 * 6,
     task_soft_time_limit=60 * 60 * 5 + 50 * 60,
+    beat_schedule={
+        "cleanup-idle-daily-gpu-every-30-seconds": {
+            "task": "vidstudio.cleanup_idle_gpu_session",
+            "schedule": 30.0,
+        },
+    },
 )
