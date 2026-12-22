@@ -322,6 +322,7 @@ class GpuSessionManager:
     async def _resume_existing_batch(
         self, *, batch_id: str, offer_id: int, jobs: list[BatchJob],
         runner: Runner, verified_uploader: VerifiedUploader, lease_owner: str,
+        keep_instance_alive: bool = False,
     ) -> dict[str, Any]:
         snapshot = self.get_batch(batch_id)
         assert snapshot is not None
@@ -368,6 +369,7 @@ class GpuSessionManager:
             return await self._process_with_heartbeat(
                 batch_id=batch_id, instance_id=int(instance_id), jobs=jobs,
                 owner=lease_owner, runner=runner, verified_uploader=verified_uploader,
+                keep_instance_alive=keep_instance_alive,
             )
         except Exception as exc:
             self._set_batch(batch_id, "failed_retryable", instance_id=int(instance_id), error=str(exc), release_lease=True)
