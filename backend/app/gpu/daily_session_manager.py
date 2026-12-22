@@ -113,8 +113,12 @@ class DailyGpuSessionManager:
                 )
             return instance_id
 
-        # The durable provisioning row prevents another worker from creating a
-        # second instance while this provider request is in flight.
+        # Reserve the full remaining monthly balance atomically before the
+        # provider call. A single warm GPU owns this reservation until shutdown.
+        reservation_id = f"daily:{today}"
+        self.ledger.reserve_budget(
+            reservation_id=reservation_id, hourly_rate_usd=hourly_rate_usd
+        )
         instance_id = None
         try:
             instance_id = await self.client.create_instance(
@@ -142,6 +146,7 @@ class DailyGpuSessionManager:
                 try:
                     await self.client.destroy_instance(instance_id)
                     self.ledger.end_instance(instance_id)
+                    self.ledger.release_reservation(reservation_id)
                 except Exception:
                     pass
             with self._connect() as db:
@@ -229,6 +234,7 @@ class DailyGpuSessionManager:
             db.execute("UPDATE gpu_daily_sessions SET status='stopped',ended_at=? WHERE session_date=? AND status='stopping'",
                        (ended, today))
         self.ledger.end_instance(instance_id)
+        self.ledger.release_reservation(f"daily:{today}")
         return {"status": "stopped", "instance_id": instance_id}
 
     def status(self) -> dict | None:
