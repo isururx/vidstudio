@@ -17,6 +17,8 @@ from app.gpu.vast_client import VastApiError
 from app.gpu.session_manager import SessionLifecycleError
 from app.gpu.cost_ledger import GpuCostLedger
 from app.gpu.offer_selection import GpuOfferSelection, GpuSelectionError
+from app.gpu.provisioning_store import InstanceProvisioningStore, ProvisioningError
+from app.worker.provisioning_tasks import provision_gpu_instance
 from app.jobs.schemas import BatchSubmitRequest, BatchSubmitResponse
 from app.worker.celery_app import celery_app
 from app.worker.tasks import run_gpu_batch
@@ -53,6 +55,8 @@ async def create_gpu_selection():
             and offer.system_ram_gb >= settings.min_system_ram_gb
             and offer.disk_gb >= settings.gpu_disk_gb
             and offer.dph_total <= settings.gpu_hourly_rate_cap_usd
+            and (offer.inet_down_mbps or 0) >= 600
+            and (offer.inet_up_mbps or 0) >= 600
         ]
         if not eligible:
             raise HTTPException(status_code=404, detail='No GPU offers meet the configured production requirements.')
@@ -84,6 +88,37 @@ async def choose_gpu_offer(selection_id: str, offer_id: int = Query(gt=0)):
     except GpuSelectionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+
+
+@app.post('/api/gpu/instances/provision')
+async def start_gpu_provisioning(selection_id: str):
+    try:
+        selection = GpuOfferSelection(settings.gpu_session_database_path).get(selection_id)
+        offer_id = selection.get('selected_offer_id')
+        if not offer_id:
+            raise HTTPException(status_code=409, detail='Select a GPU offer before provisioning.')
+        store = InstanceProvisioningStore(settings.gpu_session_database_path, timeout_seconds=360)
+        session = store.create(int(offer_id))
+        task = provision_gpu_instance.apply_async(kwargs={'session_id': session['session_id'], 'offer_id': int(offer_id)}, task_id=f"provision-{session['session_id']}")
+        return {**session, 'task_id': task.id}
+    except HTTPException:
+        raise
+    except (ProvisioningError, GpuSelectionError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f'Could not start GPU provisioning: {exc}') from exc
+
+@app.get('/api/gpu/instances/provision/{session_id}')
+async def gpu_provisioning_status(session_id: str):
+    try:
+        return InstanceProvisioningStore(settings.gpu_session_database_path, timeout_seconds=360).get(session_id)
+    except ProvisioningError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+@app.get('/api/gpu/instances/active')
+async def active_gpu_instance():
+    store = InstanceProvisioningStore(settings.gpu_session_database_path, timeout_seconds=360)
+    return store.latest_ready() or {'status': 'not_ready'}
 
 @app.get('/api/gpu/instances/{instance_id}')
 async def gpu_instance_status(instance_id: int):
@@ -134,6 +169,9 @@ async def submit_batch(request: BatchSubmitRequest):
         raise
     except Exception as exc:
         raise HTTPException(status_code=503, detail='Could not verify daily GPU admission window.') from exc
+    ready = InstanceProvisioningStore(settings.gpu_session_database_path, timeout_seconds=360).latest_ready()
+    if not ready or int(ready['offer_id']) != request.offer_id:
+        raise HTTPException(status_code=409, detail='A matching GPU instance must be provisioned and LTX-2.5 verified before video generation.')
     redis_client = Redis.from_url(settings.redis_url, decode_responses=True)
     key = f'vidstudio:batch-submit:{request.batch_id}'
     try:
