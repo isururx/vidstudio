@@ -102,6 +102,24 @@ class OfferSearchManager:
             return offers
 
 
+    def usage(self) -> dict[str, int | str]:
+        today = datetime.now(timezone.utc).date().isoformat()
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT searches,rows FROM vast_offer_search_budget WHERE day=?", (today,)
+            ).fetchone()
+        searches = int(row["searches"]) if row else 0
+        rows = int(row["rows"]) if row else 0
+        return {
+            "date_utc": today,
+            "searches_used": searches,
+            "searches_limit": self.daily_search_limit,
+            "rows_reserved": rows,
+            "rows_limit": self.daily_row_limit,
+            "cache_ttl_seconds": self.cache_ttl_seconds,
+        }
+
+
 async def search_vast_offers(settings: Settings, *, limit: int = 100) -> list[GpuOffer]:
     manager = OfferSearchManager(
         settings.gpu_session_database_path,
