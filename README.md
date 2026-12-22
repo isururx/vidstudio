@@ -27,6 +27,24 @@ Start the Celery worker in a second terminal, from `backend/`:
 
 The solo pool is a straightforward Windows development option. For production, run the worker on Linux with a process pool and a managed Redis service.
 
+## Frontend setup
+
+In a separate PowerShell terminal:
+
+    cd frontend
+    npm install
+    npm run dev
+
+The React dashboard opens the GPU offer selection screen. It loads eligible offers, starts a 60-second timer, and lets you select an offer manually. If the timer expires, the backend resolves the selection to its recommended offer. Set `VITE_API_URL` in `frontend/.env.local` if the API is not at `http://127.0.0.1:8000`.
+
+## Timed GPU selection API
+
+- `POST /api/gpu/selections` searches eligible offers and creates a 60-second selection.
+- `POST /api/gpu/selections/{selection_id}/choose?offer_id={id}` records a manual choice while the window is open.
+- `GET /api/gpu/selections/{selection_id}` returns the current choice and automatically resolves to the recommended offer after expiry.
+
+Selection does not rent a GPU. A GPU is only rented when a production batch is submitted.
+
 ## Production batch API
 
 Submit a batch with `POST /api/jobs/batches`:
@@ -69,9 +87,11 @@ Run from `backend/`:
 
 Tests must use mocked Vast.ai, ComfyUI and R2 dependencies. Do not rent a real GPU during development.
 
-## GPU budget
+## GPU budget and daily session
 
-The configured hourly cap is a per-offer guard, not a monthly spend ledger. The USD 15 monthly budget is not yet enforced across all GPU sessions. Do not treat the current queue as a hard monthly budget control.
+The SQLite cost ledger tracks active GPU time and atomically reserves the remaining monthly budget before a daily GPU rental. One daily warm GPU holds that reservation until confirmed shutdown; this prevents concurrent provisioning from admitting a second rental against the same remaining budget. The ledger is an estimate based on the configured hourly offer rate; reconcile it against the provider invoice.
+
+A running daily instance is reused across batches. When the queue drains, it receives a five-minute idle grace period. Celery Beat checks cleanup every 30 seconds. The default daily admission cutoff is 23:15 in Asia/Colombo; active work is allowed to drain. Configure these values with `GPU_IDLE_TIMEOUT_SECONDS`, `GPU_SESSION_TIMEZONE`, and `GPU_DAILY_CUTOFF_TIME`.
 
 ## Architecture
 
