@@ -11,7 +11,7 @@ from redis.exceptions import RedisError
 from app.config import get_settings
 from app.gpu.production_orchestrator import build_orchestrator
 from app.gpu.schemas import OfferSearchResponse, GpuOffer
-from app.gpu.service import discover_ranked_offers
+from app.gpu.offer_search import OfferSearchLimitError, search_vast_offers
 from app.gpu.transfer_service import TransferError, receive_output_stream
 from app.gpu.vast_client import VastApiError
 from app.gpu.session_manager import SessionLifecycleError
@@ -34,9 +34,13 @@ async def health():
 
 
 @app.get('/api/gpu/offers', response_model=OfferSearchResponse)
-async def gpu_offers(limit: int = Query(default=100, ge=1, le=500)):
+async def gpu_offers(limit: int = Query(default=100, ge=1, le=100)):
     try:
-        offers = await discover_ranked_offers(settings, limit=limit)
+        offers = await search_vast_offers(settings, limit=limit)
+        from app.gpu.offer_selector import rank_offers
+        offers = rank_offers(offers, min_vram_gb=settings.min_production_vram_gb, min_system_ram_gb=settings.min_system_ram_gb, min_disk_gb=settings.min_disk_gb, max_hourly_rate_usd=settings.max_gpu_hourly_rate_usd)
+    except OfferSearchLimitError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
     except (VastApiError, ValueError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return OfferSearchResponse(count=len(offers), offers=offers)
@@ -48,7 +52,7 @@ async def gpu_offers(limit: int = Query(default=100, ge=1, le=500)):
 async def create_gpu_selection():
     """Create a 60-second GPU offer selection; the recommendation is auto-picked on expiry."""
     try:
-        offers = await build_orchestrator(settings).vast_client.search_offers(limit=100)
+        offers = await search_vast_offers(settings, limit=100)
         eligible = [
             offer for offer in offers
             if offer.gpu_vram_gb >= settings.min_production_vram_gb
@@ -69,6 +73,8 @@ async def create_gpu_selection():
         return result
     except HTTPException:
         raise
+    except OfferSearchLimitError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
     except (VastApiError, GpuSelectionError, ValueError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
