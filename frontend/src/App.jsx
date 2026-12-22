@@ -28,11 +28,12 @@ export default function App() {
   const [pageId, setPageId] = useState('vidstudio');
   const [workflowText, setWorkflowText] = useState('');
   const [batch, setBatch] = useState(null);
+  const [provisioning, setProvisioning] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const polling = useRef(false);
 
   const loadSelection = useCallback(async () => {
-    setBusy(true); setError(''); setSelected(null); setBatch(null);
+    setBusy(true); setError(''); setSelected(null); setBatch(null); setProvisioning(null);
     try {
       const data = await api('/api/gpu/selections', { method: 'POST' });
       setSession(data);
@@ -51,6 +52,8 @@ export default function App() {
         : `/api/gpu/selections/${encodeURIComponent(session.selection_id)}`;
       const data = await api(path, { method: offerId ? 'POST' : 'GET' });
       setSelected(data);
+      const started = await api(`/api/gpu/instances/provision?selection_id=${encodeURIComponent(data.selection_id)}`, { method: 'POST' });
+      setProvisioning(started);
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
   }, [session, selected, busy]);
@@ -66,6 +69,21 @@ export default function App() {
     }, 250);
     return () => window.clearInterval(timer);
   }, [session, selected, resolve]);
+
+
+  useEffect(() => {
+    if (!provisioning?.session_id || ['ready', 'failed'].includes(provisioning.status)) return undefined;
+    let active = true;
+    const poll = async () => {
+      try {
+        const data = await api(`/api/gpu/instances/provision/${encodeURIComponent(provisioning.session_id)}`);
+        if (active) setProvisioning(data);
+      } catch (err) { if (active) setError(`Provisioning status check failed: ${err.message}`); }
+    };
+    poll();
+    const timer = window.setInterval(poll, 2000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [provisioning?.session_id, provisioning?.status]);
 
   const recommended = useMemo(
     () => session?.offers?.find(x => x.offer_id === session.recommended_offer_id),
@@ -160,6 +178,18 @@ export default function App() {
       </section>
       {busy && <p className="hint">Loading offers or confirming your selection…</p>}
     </> : <>
+      {provisioning?.status !== 'ready' ? <section className="job-panel provisioning-panel">
+        <div className="job-head"><div><p className="eyebrow">GPU INSTANCE CREATION</p><h2>{provisioning?.status === 'failed' ? 'Provisioning failed' : 'Preparing your GPU'}</h2><p className="job-id">Session {provisioning?.session_id || 'starting…'}</p></div><span className="status-pill">{provisioning?.status || 'starting'}</span></div>
+        <div className="progress-track"><span className={provisioning?.status === 'failed' ? 'progress-failed' : 'progress-active'} style={{width: `${provisioning?.progress || 4}%`}} /></div>
+        <h3>{String(provisioning?.stage || 'queueing').replaceAll('_',' ')}</h3>
+        <p className="field-help">Six-minute maximum for instance startup and LTX-2.5 readiness. GPU offer network must advertise at least 600 Mbps upload and download.</p>
+        <div className="job-line"><span>Vast.ai instance</span><b>{provisioning?.instance_id || 'Waiting for allocation'}</b></div>
+        <div className="job-line"><span>Offer download</span><b>{provisioning?.details?.offer_download_mbps ?? 'Checking'} Mbps</b></div>
+        <div className="job-line"><span>Offer upload</span><b>{provisioning?.details?.offer_upload_mbps ?? 'Checking'} Mbps</b></div>
+        <div className="job-line"><span>ComfyUI / LTX-2.5</span><b>{provisioning?.details?.comfyui || 'Not verified'}</b></div>
+        {provisioning?.error && <p className="field-help" role="alert">{provisioning.error}</p>}
+        {provisioning?.status === 'failed' && <button className="new-job" onClick={loadSelection}>Choose another GPU</button>}
+      </section> : <>
       <section className="chosen-strip">
         <div><span className="success-pill">GPU READY FOR SELECTION</span><h2>{chosen.gpu_name}</h2><p>{chosen.gpu_vram_gb} GB VRAM · {chosen.system_ram_gb} GB RAM · {money(chosen.dph_total)}/hour</p></div>
         <button className="refresh" disabled={!!batch || submitting} onClick={loadSelection}>Change GPU</button>
@@ -181,6 +211,7 @@ export default function App() {
         {allOutputs.length > 0 && <div className="outputs"><h3>Verified R2 outputs</h3>{allOutputs.map((output, i) => <div className="output-item" key={output.key || i}><div><b>{output.key || 'Stored output'}</b><small>{output.size_bytes ? `${(output.size_bytes / 1024 / 1024).toFixed(1)} MB` : ''} · SHA-256 verified</small></div><button type="button" className="refresh" onClick={() => navigator.clipboard?.writeText(output.key || '')}>Copy key</button></div>)}</div>}
         {TERMINAL.has(batch.status) && <button className="new-job" onClick={() => { setBatch(null); setWorkflowText(''); }}>Create another video</button>}
       </section>}
+      </>}
     </>}
 
     <footer>VidStudio · LTX-2.5 via ComfyUI · Vast.ai compute · Cloudflare R2 output storage</footer>
