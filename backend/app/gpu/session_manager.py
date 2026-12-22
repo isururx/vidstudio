@@ -160,7 +160,8 @@ class GpuSessionManager:
 
     async def _process_with_heartbeat(self, *, batch_id: str, owner: str,
                                       instance_id: int, jobs: list[BatchJob],
-                                      runner: Runner, verified_uploader: VerifiedUploader):
+                                      runner: Runner, verified_uploader: VerifiedUploader,
+                                      keep_instance_alive: bool = False):
         async def pulse():
             while True:
                 await asyncio.sleep(self.heartbeat_seconds)
@@ -171,6 +172,7 @@ class GpuSessionManager:
         work_task = asyncio.create_task(self._process_jobs(
             batch_id=batch_id, instance_id=instance_id, jobs=jobs,
             runner=runner, verified_uploader=verified_uploader,
+            keep_instance_alive=keep_instance_alive,
         ))
         try:
             done, _ = await asyncio.wait(
