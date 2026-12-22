@@ -40,6 +40,18 @@ async def gpu_offers(limit: int = Query(default=100, ge=1, le=500)):
 
 
 
+
+@app.get('/api/gpu/instances/{instance_id}')
+async def gpu_instance_status(instance_id: int):
+    """Read the current provider status for a persisted or manually selected instance."""
+    if instance_id <= 0:
+        raise HTTPException(status_code=400, detail='Invalid GPU instance ID.')
+    try:
+        instance = await build_orchestrator(settings).vast_client.get_instance(instance_id)
+        return {"instance_id": instance_id, "provider": instance}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail='Could not retrieve GPU instance status.') from exc
+
 @app.post('/api/gpu/instances/{instance_id}/shutdown')
 async def shutdown_gpu_instance(instance_id: int):
     """Manually request safe shutdown of a persisted Vast.ai GPU instance."""
