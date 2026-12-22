@@ -11,6 +11,7 @@ from app.gpu.comfyui_client import ComfyUIClient, comfyui_base_url
 from app.gpu.daily_session_manager import DailyGpuSessionManager
 from app.gpu.provisioning_store import InstanceProvisioningStore
 from app.gpu.vast_client import VastClient
+from app.gpu.remote_model_bootstrap import download_ltx_models_over_ssh
 
 
 REQUIRED_MODELS = (
@@ -22,12 +23,13 @@ REQUIRED_MODELS = (
 
 async def provision_and_verify(*, session_id: str, offer_id: int, settings: Settings,
                                client: VastClient, daily: DailyGpuSessionManager) -> dict[str, Any]:
-    store = InstanceProvisioningStore(settings.gpu_session_database_path, 360)
+    store = InstanceProvisioningStore(settings.gpu_session_database_path, 960)
     requested_at = datetime.fromisoformat(store.get(session_id)['started_at'])
     elapsed_before_worker = max(0.0, (datetime.now(timezone.utc) - requested_at).total_seconds())
     started = time.monotonic()
-    deadline = started + max(0.0, 360.0 - elapsed_before_worker)
-    if deadline <= started:
+    creation_deadline = started + max(0.0, 360.0 - elapsed_before_worker)
+    model_deadline = creation_deadline + settings.gpu_model_download_timeout_seconds
+    if creation_deadline <= started:
         store.update(session_id, status='failed', stage='failed', progress=100, error='Six-minute provisioning deadline expired in the queue.')
         return store.get(session_id)
     instance_id: int | None = None
@@ -51,11 +53,11 @@ async def provision_and_verify(*, session_id: str, offer_id: int, settings: Sett
             disk_gb=settings.gpu_disk_gb, template_hash=settings.gpu_template_hash,
             image=settings.gpu_image, port=settings.comfyui_port,
             batch_id=f"provision_{session_id[:20]}",
-        ), timeout=max(1.0, deadline - time.monotonic()))
+        ), timeout=max(1.0, creation_deadline - time.monotonic()))
         store.update(session_id, stage="waiting_for_instance", progress=30,
                      instance_id=instance_id)
         state: dict[str, Any] = {}
-        while time.monotonic() < deadline:
+        while time.monotonic() < creation_deadline:
             state = await client.get_instance(instance_id)
             actual = state.get("actual_status") or state.get("status") or state.get("cur_state") or "unknown"
             store.update(session_id, stage="waiting_for_instance", progress=35,
@@ -69,7 +71,7 @@ async def provision_and_verify(*, session_id: str, offer_id: int, settings: Sett
             await asyncio.sleep(5)
         else:
             raise TimeoutError("GPU instance did not reach running state within 6 minutes.")
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= creation_deadline:
             raise TimeoutError("Six-minute provisioning deadline exceeded.")
         # Reject an instance whose provider-reported network metrics fall below
         # the offer threshold. These are provider metrics, not a synthetic speed test.
@@ -77,13 +79,38 @@ async def provision_and_verify(*, session_id: str, offer_id: int, settings: Sett
         up = state.get("inet_up") or state.get("inet_up_mbps")
         if down is not None and float(down) < 600 or up is not None and float(up) < 600:
             raise RuntimeError(f"Instance network metrics below 600 Mbps (down={down}, up={up}).")
-        store.update(session_id, stage="starting_comfyui", progress=55,
-                     details={"instance_download_mbps": down, "instance_upload_mbps": up})
+        store.update(session_id, stage="downloading_ltx_models", progress=45,
+                     details={"instance_download_mbps": down, "instance_upload_mbps": up,
+                              "model_download_timeout_seconds": settings.gpu_model_download_timeout_seconds})
+        async def report_model(event: dict[str, Any], completed: int, total: int) -> None:
+            store.update(session_id, stage="downloading_ltx_models",
+                         progress=45 + int(35 * completed / max(total, 1)),
+                         details={"last_model_event": event, "models_completed": completed,
+                                  "models_total": total})
+        state_for_ssh = dict(state)
+        state_for_ssh["ssh_host"] = state.get("ssh_host") or state.get("public_ipaddr") or state.get("ip")
+        if not state_for_ssh.get("ssh_port"):
+            ssh_entries = (state.get("ports") or {}).get("22/tcp") or []
+            if isinstance(ssh_entries, dict):
+                ssh_entries = [ssh_entries]
+            if ssh_entries:
+                state_for_ssh["ssh_port"] = ssh_entries[0].get("HostPort") or ssh_entries[0].get("host_port")
+        download_result = await download_ltx_models_over_ssh(
+            instance=state_for_ssh,
+            private_key_path=settings.gpu_ssh_private_key_path,
+            username=settings.gpu_ssh_username,
+            comfyui_dir=settings.gpu_comfyui_directory,
+            hf_token=settings.hf_token.get_secret_value(),
+            timeout_seconds=settings.gpu_model_download_timeout_seconds,
+            progress_callback=report_model,
+        )
+        store.update(session_id, stage="starting_comfyui", progress=84,
+                     details={"model_download": download_result})
         base_url = comfyui_base_url(state, settings.comfyui_port)
         comfy = ComfyUIClient(base_url, timeout_seconds=10)
-        remaining = max(1, deadline - time.monotonic())
+        remaining = max(1, model_deadline - time.monotonic())
         await comfy.wait_until_ready(timeout_seconds=remaining, poll_seconds=3)
-        store.update(session_id, stage="checking_ltx_models", progress=75)
+        store.update(session_id, stage="checking_ltx_models", progress=94)
         async with comfy._client() as http:
             response = await http.get(f"{comfy.base_url}/object_info")
             response.raise_for_status()
@@ -91,12 +118,9 @@ async def provision_and_verify(*, session_id: str, offer_id: int, settings: Sett
         serialized = str(info)
         missing = [name for name in REQUIRED_MODELS if name not in serialized]
         if missing:
-            raise RuntimeError(
-                "ComfyUI is reachable but required LTX-2.5 model files are not exposed by its node definitions: "
-                + ", ".join(missing) + ". Preload these files in the Vast template; fresh downloads are not performed."
-            )
-        if time.monotonic() > deadline:
-            raise TimeoutError("Six-minute instance and model readiness deadline exceeded.")
+            raise RuntimeError("LTX-2.5 files downloaded but ComfyUI does not expose these model choices: " + ", ".join(missing))
+        if time.monotonic() > model_deadline:
+            raise TimeoutError("LTX-2.5 model download/readiness exceeded its ten-minute deadline.")
         store.update(session_id, status="ready", stage="ready", progress=100,
                      details={"comfyui": "ready", "ltx_models": "verified_in_comfyui_object_info",
                               "elapsed_seconds": round(time.monotonic() - started, 1),
