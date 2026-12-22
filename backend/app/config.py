@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     comfyui_poll_seconds: int = Field(default=5, ge=1, le=60)
     comfyui_download_max_bytes: int = Field(default=2147483648, ge=1)
     gpu_ssh_username: str = 'root'
+    gpu_comfyui_directory: str = '/workspace/ComfyUI'
     gpu_ssh_private_key_path: str = ''
     gpu_model_download_timeout_seconds: int = Field(default=600, ge=60, le=600)
     hf_token: SecretStr = SecretStr('')
