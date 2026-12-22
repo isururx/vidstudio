@@ -116,9 +116,17 @@ class DailyGpuSessionManager:
         # Reserve the full remaining monthly balance atomically before the
         # provider call. A single warm GPU owns this reservation until shutdown.
         reservation_id = f"daily:{today}"
-        self.ledger.reserve_budget(
-            reservation_id=reservation_id, hourly_rate_usd=hourly_rate_usd
-        )
+        try:
+            self.ledger.reserve_budget(
+                reservation_id=reservation_id, hourly_rate_usd=hourly_rate_usd
+            )
+        except Exception:
+            with self._connect() as db:
+                db.execute(
+                    "UPDATE gpu_daily_sessions SET status='budget_blocked',active_batches=0 WHERE session_date=? AND status='provisioning'",
+                    (today,),
+                )
+            raise
         instance_id = None
         try:
             instance_id = await self.client.create_instance(
