@@ -137,6 +137,11 @@ class GpuProductionOrchestrator:
                 batch_id=batch_id,
             )
             acquired_daily = True
+        elif existing_batch is not None and self.daily_session_manager is not None:
+            candidate_id = existing_batch.get("instance_id")
+            if candidate_id and await self.daily_session_manager.attach_existing(int(candidate_id)):
+                shared_instance_id = int(candidate_id)
+                acquired_daily = True
         try:
             return await self.session_manager.run_batch(
                 batch_id=batch_id,
