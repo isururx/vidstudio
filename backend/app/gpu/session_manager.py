@@ -160,7 +160,8 @@ class GpuSessionManager:
 
     async def _process_with_heartbeat(self, *, batch_id: str, owner: str,
                                       instance_id: int, jobs: list[BatchJob],
-                                      runner: Runner, verified_uploader: VerifiedUploader):
+                                      runner: Runner, verified_uploader: VerifiedUploader,
+                                      keep_instance_alive: bool = False):
         async def pulse():
             while True:
                 await asyncio.sleep(self.heartbeat_seconds)
@@ -171,6 +172,7 @@ class GpuSessionManager:
         work_task = asyncio.create_task(self._process_jobs(
             batch_id=batch_id, instance_id=instance_id, jobs=jobs,
             runner=runner, verified_uploader=verified_uploader,
+            keep_instance_alive=keep_instance_alive,
         ))
         try:
             done, _ = await asyncio.wait(
@@ -228,6 +230,8 @@ class GpuSessionManager:
         disk_gb: int, template_hash: str, port: int,
         runner: Runner, verified_uploader: VerifiedUploader, image: str = "",
         lease_owner: str | None = None,
+        existing_instance_id: int | None = None,
+        keep_instance_alive: bool = False,
     ) -> dict[str, Any]:
         if not batch_id or not jobs:
             raise ValueError("batch_id and at least one job are required.")
@@ -240,7 +244,7 @@ class GpuSessionManager:
             return await self._resume_existing_batch(
                 batch_id=batch_id, offer_id=offer_id, jobs=jobs,
                 runner=runner, verified_uploader=verified_uploader,
-                lease_owner=owner,
+                lease_owner=owner, keep_instance_alive=keep_instance_alive,
             )
 
         now = _now()
@@ -260,14 +264,17 @@ class GpuSessionManager:
 
         instance_id = None
         try:
-            instance_id = await self.client.create_instance(
-                offer_id, disk_gb=disk_gb, template_hash=template_hash,
-                image=image, port=port, label=f"vidstudio-{batch_id}",
-            )
+            instance_id = existing_instance_id
+            if instance_id is None:
+                instance_id = await self.client.create_instance(
+                    offer_id, disk_gb=disk_gb, template_hash=template_hash,
+                    image=image, port=port, label=f"vidstudio-{batch_id}",
+                )
             self._set_batch(batch_id, "running", instance_id=instance_id)
             return await self._process_with_heartbeat(
                 batch_id=batch_id, instance_id=instance_id, jobs=jobs,
                 owner=owner, runner=runner, verified_uploader=verified_uploader,
+                keep_instance_alive=keep_instance_alive,
             )
         except Exception as exc:
             self._set_batch(
@@ -276,9 +283,48 @@ class GpuSessionManager:
             )
             raise
 
+
+    async def shutdown_instance(self, instance_id: int) -> dict[str, Any]:
+        """Manually shut down a persisted GPU only when no batch is actively using it."""
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute(
+                "SELECT batch_id, status FROM gpu_batches WHERE instance_id=?",
+                (instance_id,),
+            ).fetchall()
+            if not rows:
+                db.rollback()
+                raise SessionLifecycleError("No VidStudio batch is associated with this GPU instance.")
+            active = [row["batch_id"] for row in rows
+                      if row["status"] in {"provisioning", "running", "resuming", "destroying"}]
+            if active:
+                db.rollback()
+                raise SessionLifecycleError(
+                    "GPU shutdown refused: active batch work or cleanup is in progress."
+                )
+            db.commit()
+
+        # Re-check provider state before issuing a destructive request.
+        instance = await self.client.get_instance(instance_id)
+        if not _instance_is_running(instance):
+            raise SessionLifecycleError(
+                "GPU is not explicitly reported as running; no shutdown request was sent."
+            )
+        await self.client.destroy_instance(instance_id)
+        now = _now()
+        with self._connect() as db:
+            db.execute(
+                """UPDATE gpu_batches SET status='manually_stopped', error=NULL,
+                   updated_at=?, lease_owner=NULL, lease_expires_at=NULL
+                   WHERE instance_id=? AND status IN ('failed_retryable','recovery_blocked')""",
+                (now, instance_id),
+            )
+        return {"instance_id": instance_id, "status": "manually_stopped"}
+
     async def _resume_existing_batch(
         self, *, batch_id: str, offer_id: int, jobs: list[BatchJob],
         runner: Runner, verified_uploader: VerifiedUploader, lease_owner: str,
+        keep_instance_alive: bool = False,
     ) -> dict[str, Any]:
         snapshot = self.get_batch(batch_id)
         assert snapshot is not None
@@ -325,6 +371,7 @@ class GpuSessionManager:
             return await self._process_with_heartbeat(
                 batch_id=batch_id, instance_id=int(instance_id), jobs=jobs,
                 owner=lease_owner, runner=runner, verified_uploader=verified_uploader,
+                keep_instance_alive=keep_instance_alive,
             )
         except Exception as exc:
             self._set_batch(batch_id, "failed_retryable", instance_id=int(instance_id), error=str(exc), release_lease=True)
@@ -333,6 +380,7 @@ class GpuSessionManager:
     async def _process_jobs(
         self, *, batch_id: str, instance_id: int, jobs: list[BatchJob],
         runner: Runner, verified_uploader: VerifiedUploader,
+        keep_instance_alive: bool = False,
     ) -> dict[str, Any]:
         snapshot = self.get_batch(batch_id) or {}
         statuses = {row["job_id"]: row["status"] for row in snapshot.get("jobs", [])}
@@ -361,6 +409,9 @@ class GpuSessionManager:
             raise SessionLifecycleError(
                 "Refusing GPU destruction: not all outputs are verified."
             )
+        if keep_instance_alive:
+            self._set_batch(batch_id, "completed", release_lease=True)
+            return self.get_batch(batch_id) or {}
         self._set_batch(batch_id, "destroying")
         await self.client.destroy_instance(instance_id)
         self._set_batch(batch_id, "completed", release_lease=True)

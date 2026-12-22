@@ -291,3 +291,57 @@ async def test_live_lease_prevents_concurrent_batch_recovery(tmp_path, monkeypat
     release.set()
     await first
     assert len(client.created) == 1
+
+
+@pytest.mark.asyncio
+async def test_manual_shutdown_refuses_active_batch(tmp_path):
+    client = FakeVast()
+    manager = GpuSessionManager(client=client, database_path=tmp_path / "state.sqlite")
+    job = BatchJob("job-active", "science", {})
+    import asyncio
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def runner(instance_id, job):
+        started.set()
+        await release.wait()
+        return [Path("active.mp4")]
+
+    async def uploader(job, path):
+        return {"verified": True}
+
+    task = asyncio.create_task(manager.run_batch(
+        batch_id="batch-active-shutdown", offer_id=88, jobs=[job], disk_gb=150,
+        template_hash="template", port=8188, runner=runner,
+        verified_uploader=uploader,
+    ))
+    await started.wait()
+    with pytest.raises(SessionLifecycleError, match="active batch work"):
+        await manager.shutdown_instance(456)
+    assert client.destroyed == []
+    release.set()
+    await task
+
+
+@pytest.mark.asyncio
+async def test_manual_shutdown_stops_failed_batch_instance(tmp_path):
+    client = FakeVast()
+    manager = GpuSessionManager(client=client, database_path=tmp_path / "state.sqlite")
+    job = BatchJob("job-failed-shutdown", "science", {})
+
+    async def runner(instance_id, job):
+        raise RuntimeError("generation failed")
+
+    async def uploader(job, path):
+        return {"verified": True}
+
+    with pytest.raises(RuntimeError, match="generation failed"):
+        await manager.run_batch(
+            batch_id="batch-manual-shutdown", offer_id=88, jobs=[job], disk_gb=150,
+            template_hash="template", port=8188, runner=runner,
+            verified_uploader=uploader,
+        )
+
+    result = await manager.shutdown_instance(456)
+    assert result == {"instance_id": 456, "status": "manually_stopped"}
+    assert client.destroyed == [456]
+    assert manager.get_batch("batch-manual-shutdown")["status"] == "manually_stopped"

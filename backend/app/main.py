@@ -14,6 +14,9 @@ from app.gpu.schemas import OfferSearchResponse
 from app.gpu.service import discover_ranked_offers
 from app.gpu.transfer_service import TransferError, receive_output_stream
 from app.gpu.vast_client import VastApiError
+from app.gpu.session_manager import SessionLifecycleError
+from app.gpu.cost_ledger import GpuCostLedger
+from app.gpu.offer_selection import GpuOfferSelection, GpuSelectionError
 from app.jobs.schemas import BatchSubmitRequest, BatchSubmitResponse
 from app.worker.celery_app import celery_app
 from app.worker.tasks import run_gpu_batch
@@ -37,9 +40,100 @@ async def gpu_offers(limit: int = Query(default=100, ge=1, le=500)):
     return OfferSearchResponse(count=len(offers), offers=offers)
 
 
+
+
+@app.post('/api/gpu/selections')
+async def create_gpu_selection():
+    """Create a 60-second GPU offer selection; the recommendation is auto-picked on expiry."""
+    try:
+        offers = await build_orchestrator(settings).vast_client.search_offers(limit=500)
+        eligible = [
+            offer for offer in offers
+            if offer.gpu_vram_gb >= settings.min_production_vram_gb
+            and offer.system_ram_gb >= settings.min_system_ram_gb
+            and offer.disk_gb >= settings.gpu_disk_gb
+            and offer.dph_total <= settings.gpu_hourly_rate_cap_usd
+        ]
+        if not eligible:
+            raise HTTPException(status_code=404, detail='No GPU offers meet the configured production requirements.')
+        recommended = sorted(
+            eligible, key=lambda offer: (offer.dph_total, -offer.gpu_vram_gb, -float(offer.reliability or 0))
+        )[0]
+        selection = GpuOfferSelection(settings.gpu_session_database_path, timeout_seconds=60)
+        result = selection.create(eligible, recommended_offer_id=recommended.offer_id)
+        result['recommended_offer'] = recommended.model_dump()
+        return result
+    except HTTPException:
+        raise
+    except (VastApiError, GpuSelectionError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get('/api/gpu/selections/{selection_id}')
+async def get_gpu_selection(selection_id: str):
+    try:
+        return GpuOfferSelection(settings.gpu_session_database_path).get(selection_id)
+    except GpuSelectionError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post('/api/gpu/selections/{selection_id}/choose')
+async def choose_gpu_offer(selection_id: str, offer_id: int = Query(gt=0)):
+    try:
+        return GpuOfferSelection(settings.gpu_session_database_path).choose(selection_id, offer_id)
+    except GpuSelectionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get('/api/gpu/instances/{instance_id}')
+async def gpu_instance_status(instance_id: int):
+    """Read the current provider status for a persisted or manually selected instance."""
+    if instance_id <= 0:
+        raise HTTPException(status_code=400, detail='Invalid GPU instance ID.')
+    try:
+        instance = await build_orchestrator(settings).vast_client.get_instance(instance_id)
+        return {"instance_id": instance_id, "provider": instance}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail='Could not retrieve GPU instance status.') from exc
+
+@app.post('/api/gpu/instances/{instance_id}/shutdown')
+async def shutdown_gpu_instance(instance_id: int):
+    """Manually request safe shutdown of a persisted Vast.ai GPU instance."""
+    if instance_id <= 0:
+        raise HTTPException(status_code=400, detail='Invalid GPU instance ID.')
+    try:
+        orchestrator = build_orchestrator(settings)
+        result = await orchestrator.session_manager.shutdown_instance(instance_id)
+        return result
+    except SessionLifecycleError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail='Could not safely shut down GPU instance.') from exc
+
+
+@app.get('/api/gpu/budget')
+async def gpu_budget():
+    """Return the durable monthly GPU cost ledger summary."""
+    try:
+        ledger = GpuCostLedger(
+            settings.gpu_session_database_path,
+            monthly_budget_usd=settings.max_monthly_gpu_budget_usd,
+        )
+        return ledger.summary()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail='Could not read GPU budget ledger.') from exc
+
 @app.post('/api/jobs/batches', response_model=BatchSubmitResponse, status_code=202)
 async def submit_batch(request: BatchSubmitRequest):
     """Queue one batch; Redis SET-NX prevents duplicate submissions by batch ID."""
+    try:
+        daily = build_orchestrator(settings).daily_session_manager
+        if daily is not None and not daily.accepting_batches():
+            raise HTTPException(status_code=409, detail='Daily GPU cutoff reached (23:15 Asia/Colombo); new batches are not accepted.')
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail='Could not verify daily GPU admission window.') from exc
     redis_client = Redis.from_url(settings.redis_url, decode_responses=True)
     key = f'vidstudio:batch-submit:{request.batch_id}'
     try:

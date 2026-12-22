@@ -36,7 +36,7 @@ def test_celery_task_invokes_async_orchestrator(monkeypatch):
     result = tasks.run_gpu_batch.run(
         batch_id="batch-001",
         offer_id=123,
-        jobs_json='[{"job_id":"job-001","page_id":"science","payload":{}}]',
+        jobs_json='[{"job_id":"job-001","page_id":"science","payload":{"workflow":{"1":{"class_type":"Test","inputs":{}}}}}]',
     )
     assert result == {
         "batch_id": "batch-001",
