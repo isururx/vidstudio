@@ -95,6 +95,7 @@ async def provision_and_verify(*, session_id: str, offer_id: int, settings: Sett
                 ssh_entries = [ssh_entries]
             if ssh_entries:
                 state_for_ssh["ssh_port"] = ssh_entries[0].get("HostPort") or ssh_entries[0].get("host_port")
+        model_deadline = time.monotonic() + settings.gpu_model_download_timeout_seconds
         download_result = await download_ltx_models_over_ssh(
             instance=state_for_ssh,
             private_key_path=settings.gpu_ssh_private_key_path,
