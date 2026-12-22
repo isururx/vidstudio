@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     gpu_hourly_rate_cap_usd: float = Field(default=0.50, ge=0)
     gpu_session_database_path: str = 'data/gpu_sessions.sqlite3'
     # Vast.ai offer discovery protection: max 10 searches / 1,000 rows per day.
+    vast_search_database_path: str = 'data/vast_search.sqlite3'
     vast_search_daily_limit: int = Field(default=10, ge=1, le=100)
     vast_search_daily_row_limit: int = Field(default=1000, ge=100, le=10000)
     vast_search_cache_ttl_seconds: int = Field(default=600, ge=60, le=3600)
