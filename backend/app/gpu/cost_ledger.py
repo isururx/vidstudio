@@ -37,6 +37,17 @@ class GpuCostLedger:
                     ended_at TEXT
                 )
             """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS gpu_cost_reservations (
+                    reservation_id TEXT PRIMARY KEY,
+                    reserved_usd REAL NOT NULL CHECK(reserved_usd >= 0),
+                    hourly_rate_usd REAL NOT NULL CHECK(hourly_rate_usd >= 0),
+                    status TEXT NOT NULL,
+                    instance_id INTEGER,
+                    created_at TEXT NOT NULL,
+                    released_at TEXT
+                )
+            """)
 
     def _connect(self):
         db = sqlite3.connect(self.path, timeout=30)
@@ -57,6 +68,49 @@ class GpuCostLedger:
             if end > start:
                 total += self._cost(row["hourly_rate_usd"], start, end)
         return total
+
+    def reserve_budget(self, *, reservation_id: str, hourly_rate_usd: float) -> float:
+        """Atomically reserve the remaining monthly balance before renting a GPU."""
+        if not reservation_id or hourly_rate_usd < 0:
+            raise ValueError("A reservation ID and non-negative hourly rate are required.")
+        now = _utc_now()
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing = db.execute(
+                "SELECT reserved_usd,status FROM gpu_cost_reservations WHERE reservation_id=?",
+                (reservation_id,),
+            ).fetchone()
+            if existing and existing["status"] == "active":
+                db.commit()
+                return float(existing["reserved_usd"])
+            spent = self._month_cost(db, now)
+            reserved = db.execute(
+                "SELECT COALESCE(SUM(reserved_usd),0) AS total FROM gpu_cost_reservations WHERE status='active'"
+            ).fetchone()["total"]
+            available = self.monthly_budget_usd - spent - float(reserved or 0)
+            if available <= 0 or hourly_rate_usd > available + 1e-9:
+                db.rollback()
+                raise BudgetExceeded(
+                    f"Monthly GPU budget admission denied: ${available:.4f} remains after active reservations."
+                )
+            db.execute(
+                """INSERT INTO gpu_cost_reservations
+                   (reservation_id,reserved_usd,hourly_rate_usd,status,created_at)
+                   VALUES (?,?,?,'active',?)
+                   ON CONFLICT(reservation_id) DO UPDATE SET
+                     reserved_usd=excluded.reserved_usd,hourly_rate_usd=excluded.hourly_rate_usd,
+                     status='active',instance_id=NULL,released_at=NULL""",
+                (reservation_id, available, hourly_rate_usd, now.isoformat()),
+            )
+            db.commit()
+            return float(available)
+
+    def release_reservation(self, reservation_id: str) -> None:
+        with self._connect() as db:
+            db.execute(
+                "UPDATE gpu_cost_reservations SET status='released',released_at=? WHERE reservation_id=? AND status='active'",
+                (_utc_now().isoformat(), reservation_id),
+            )
 
     def start_instance(self, *, instance_id: int, batch_id: str,
                        offer_id: int, hourly_rate_usd: float,
@@ -100,11 +154,16 @@ class GpuCostLedger:
             active = db.execute(
                 "SELECT COUNT(*) AS n FROM gpu_cost_sessions WHERE ended_at IS NULL"
             ).fetchone()["n"]
+            reserved = db.execute(
+                "SELECT COALESCE(SUM(reserved_usd),0) AS total FROM gpu_cost_reservations WHERE status='active'"
+            ).fetchone()["total"]
         return {
             "month": instant.strftime("%Y-%m"),
             "budget_usd": self.monthly_budget_usd,
             "spent_usd": round(spent, 6),
             "remaining_usd": round(max(0.0, self.monthly_budget_usd - spent), 6),
+            "reserved_usd": round(float(reserved or 0), 6),
+            "available_to_reserve_usd": round(max(0.0, self.monthly_budget_usd - spent - float(reserved or 0)), 6),
             "active_instances": active,
             "budget_exceeded": spent > self.monthly_budget_usd,
         }
