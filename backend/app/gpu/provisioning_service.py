@@ -11,6 +11,7 @@ from app.gpu.comfyui_client import ComfyUIClient, comfyui_base_url
 from app.gpu.daily_session_manager import DailyGpuSessionManager
 from app.gpu.provisioning_store import InstanceProvisioningStore
 from app.gpu.vast_client import VastClient
+from app.gpu.schemas import GpuOffer
 from app.gpu.remote_model_bootstrap import download_ltx_models_over_ssh
 
 
@@ -36,10 +37,13 @@ async def provision_and_verify(*, session_id: str, offer_id: int, settings: Sett
     offer = None
     try:
         store.update(session_id, status="running", stage="validating_offer", progress=5)
-        offers = await client.search_offers(limit=500)
-        offer = next((item for item in offers if item.offer_id == offer_id), None)
-        if offer is None:
-            raise RuntimeError("Selected Vast.ai offer is no longer available.")
+        saved_offer = store.get(session_id).get("details", {}).get("selected_offer")
+        if not saved_offer or int(saved_offer.get("offer_id", 0)) != int(offer_id):
+            raise RuntimeError("Selected GPU offer snapshot is missing or does not match this provisioning request.")
+        # The offer was discovered and saved during the user selection window.
+        # Avoid a second broad /bundles search; PUT /asks/{offer_id} is the
+        # authoritative availability check when creating the rental.
+        offer = GpuOffer.model_validate(saved_offer)
         if (offer.inet_down_mbps or 0) < 600 or (offer.inet_up_mbps or 0) < 600:
             raise RuntimeError(
                 f"Offer network does not meet 600 Mbps minimum (down={offer.inet_down_mbps}, up={offer.inet_up_mbps})."
