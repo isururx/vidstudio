@@ -81,3 +81,41 @@ async def test_concurrent_daily_provisioning_does_not_create_duplicate_gpu(tmp_p
                                daily.acquire(**{**kwargs, "batch_id": "two"}))
     assert ids[0] == ids[1]
     assert len(client.created) == 1
+
+
+@pytest.mark.asyncio
+async def test_daily_session_reconciles_missing_vast_instance_and_reprovisions(tmp_path):
+    path = tmp_path / "state.sqlite"
+
+    class MissingThenCreatedVast(FakeVast):
+        async def get_instance(self, instance_id):
+            return {"instances": None}
+
+    client = MissingThenCreatedVast()
+    GpuSessionManager(client=client, database_path=path)
+    ledger = GpuCostLedger(path, monthly_budget_usd=15)
+    daily = DailyGpuSessionManager(client=client, database_path=path, ledger=ledger)
+
+    # Simulate a stale SQLite row left behind after the provider instance ended.
+    with daily._connect() as db:
+        db.execute(
+            """INSERT INTO gpu_daily_sessions
+               (session_date,instance_id,offer_id,hourly_rate_usd,status,
+                active_batches,last_activity_at,idle_deadline,ended_at)
+               VALUES (?,67308061,47619162,0.12,'running',0,?,NULL,NULL)""",
+            (daily._date(), daily._now().isoformat()),
+        )
+    ledger.reserve_budget(reservation_id=f"daily:{daily._date()}", hourly_rate_usd=0.12)
+    ledger.start_instance(instance_id=67308061, batch_id="old", offer_id=47619162,
+                          hourly_rate_usd=0.12)
+
+    new_id = await daily.acquire(
+        offer_id=65129706, hourly_rate_usd=0.20, disk_gb=150,
+        template_hash="template", image="", port=8188, batch_id="new",
+    )
+
+    assert new_id == 901
+    assert client.created == [65129706]
+    assert ledger.summary()["active_instances"] == 1
+    assert daily.status()["instance_id"] == 901
+    assert daily.status()["status"] == "running"
