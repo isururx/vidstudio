@@ -23,8 +23,13 @@ REQUIRED_MODELS = (
 async def provision_and_verify(*, session_id: str, offer_id: int, settings: Settings,
                                client: VastClient, daily: DailyGpuSessionManager) -> dict[str, Any]:
     store = InstanceProvisioningStore(settings.gpu_session_database_path, 360)
+    requested_at = datetime.fromisoformat(store.get(session_id)['started_at'])
+    elapsed_before_worker = max(0.0, (datetime.now(timezone.utc) - requested_at).total_seconds())
     started = time.monotonic()
-    deadline = started + 360
+    deadline = started + max(0.0, 360.0 - elapsed_before_worker)
+    if deadline <= started:
+        store.update(session_id, status='failed', stage='failed', progress=100, error='Six-minute provisioning deadline expired in the queue.')
+        return store.get(session_id)
     instance_id: int | None = None
     offer = None
     try:
@@ -41,12 +46,12 @@ async def provision_and_verify(*, session_id: str, offer_id: int, settings: Sett
                      details={"offer_download_mbps": offer.inet_down_mbps,
                               "offer_upload_mbps": offer.inet_up_mbps,
                               "network_check": "advertised_offer_metrics_passed"})
-        instance_id = await daily.acquire(
+        instance_id = await asyncio.wait_for(daily.acquire(
             offer_id=offer_id, hourly_rate_usd=offer.dph_total,
             disk_gb=settings.gpu_disk_gb, template_hash=settings.gpu_template_hash,
             image=settings.gpu_image, port=settings.comfyui_port,
             batch_id=f"provision_{session_id[:20]}",
-        )
+        ), timeout=max(1.0, deadline - time.monotonic()))
         store.update(session_id, stage="waiting_for_instance", progress=30,
                      instance_id=instance_id)
         state: dict[str, Any] = {}
@@ -56,7 +61,11 @@ async def provision_and_verify(*, session_id: str, offer_id: int, settings: Sett
             store.update(session_id, stage="waiting_for_instance", progress=35,
                          details={"provider_status": str(actual)})
             if str(actual).lower() in {"running", "ready"}:
-                break
+                try:
+                    comfyui_base_url(state, settings.comfyui_port)
+                    break
+                except Exception:
+                    pass
             await asyncio.sleep(5)
         else:
             raise TimeoutError("GPU instance did not reach running state within 6 minutes.")
