@@ -242,7 +242,7 @@ class GpuSessionManager:
             return await self._resume_existing_batch(
                 batch_id=batch_id, offer_id=offer_id, jobs=jobs,
                 runner=runner, verified_uploader=verified_uploader,
-                lease_owner=owner,
+                lease_owner=owner, keep_instance_alive=keep_instance_alive,
             )
 
         now = _now()
