@@ -151,7 +151,7 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    const outputs = allOutputs.filter(output => output.key && !mediaUrls[output.key]);
+    const outputs = allOutputs.filter(output => output.key && !Object.prototype.hasOwnProperty.call(mediaUrls, output.key));
     if (!outputs.length) return undefined;
     (async () => {
       const entries = await Promise.all(outputs.map(async output => {
