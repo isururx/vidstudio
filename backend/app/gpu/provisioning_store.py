@@ -31,16 +31,17 @@ class InstanceProvisioningStore:
         db.row_factory = sqlite3.Row
         return db
 
-    def create(self, offer_id: int) -> dict[str, Any]:
+    def create(self, offer_id: int, *, offer_snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
         now = datetime.now(timezone.utc)
         session_id = uuid.uuid4().hex
         with self._connect() as db:
             db.execute(
                 """INSERT INTO gpu_provisioning
                 (session_id,offer_id,status,stage,progress,started_at,deadline_at,updated_at,details_json)
-                VALUES (?,?,'queued','queued',0,?,?,?,'{}')""",
+                VALUES (?,?,'queued','queued',0,?,?,?,?)""",
                 (session_id, offer_id, now.isoformat(),
-                 (now + timedelta(seconds=self.timeout_seconds)).isoformat(), now.isoformat()),
+                 (now + timedelta(seconds=self.timeout_seconds)).isoformat(), now.isoformat(),
+                 json.dumps({'selected_offer': offer_snapshot} if offer_snapshot else {})),
             )
         return self.get(session_id)
 
