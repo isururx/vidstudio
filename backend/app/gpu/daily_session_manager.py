@@ -104,6 +104,19 @@ class DailyGpuSessionManager:
                 raise
         return instance_id
 
+
+    async def attach_existing(self, instance_id: int) -> bool:
+        """Mark a recovery batch active so the idle sweeper cannot stop its GPU."""
+        today = self._date()
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            cur = db.execute("""UPDATE gpu_daily_sessions SET
+                active_batches=active_batches+1, idle_deadline=NULL,
+                last_activity_at=? WHERE session_date=? AND instance_id=?
+                AND status='running'""", (self._now().isoformat(), today, instance_id))
+            db.commit()
+            return cur.rowcount == 1
+
     def release_batch(self, instance_id: int) -> None:
         now = self._now()
         deadline = now + timedelta(seconds=self.idle_timeout_seconds)
