@@ -126,6 +126,14 @@ async def gpu_budget():
 @app.post('/api/jobs/batches', response_model=BatchSubmitResponse, status_code=202)
 async def submit_batch(request: BatchSubmitRequest):
     """Queue one batch; Redis SET-NX prevents duplicate submissions by batch ID."""
+    try:
+        daily = build_orchestrator(settings).daily_session_manager
+        if daily is not None and not daily.accepting_batches():
+            raise HTTPException(status_code=409, detail='Daily GPU cutoff reached (23:15 Asia/Colombo); new batches are not accepted.')
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail='Could not verify daily GPU admission window.') from exc
     redis_client = Redis.from_url(settings.redis_url, decode_responses=True)
     key = f'vidstudio:batch-submit:{request.batch_id}'
     try:
