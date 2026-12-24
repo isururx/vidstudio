@@ -119,7 +119,6 @@ def _run_provisioning(session_id: str, offer_id: int) -> None:
             offer_id=offer_id,
             settings=settings,
             client=orchestrator.vast_client,
-            daily=orchestrator.daily_session_manager,
         )
     )
 
@@ -150,7 +149,7 @@ async def start_gpu_provisioning(
                 detail="Selected GPU offer is missing from its saved snapshot.",
             )
         store = InstanceProvisioningStore(
-            settings.gpu_session_database_path, timeout_seconds=1800
+            settings.gpu_session_database_path, timeout_seconds=7200
         )
         session = store.create(int(offer_id), offer_snapshot=selected_offer)
         background_tasks.add_task(
