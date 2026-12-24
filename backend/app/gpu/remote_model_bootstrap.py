@@ -75,10 +75,30 @@ for index, item in enumerate(items, 1):
         "exit 127"
     )
     try:
-        async with asyncssh.connect(
-            host, port=int(port), username=username, client_keys=[private_key_path],
-            known_hosts=None, connect_timeout=min(30, timeout_seconds),
-        ) as conn:
+        # Vast SSH port mappings can appear before the SSH service is accepting
+        # connections. Retry connection establishment instead of failing the
+        # whole GPU provisioning attempt on the first connection refusal.
+        connect_deadline = started + min(timeout_seconds, 180)
+        conn = None
+        last_connect_error = None
+        while time.monotonic() < connect_deadline:
+            remaining = connect_deadline - time.monotonic()
+            try:
+                conn = await asyncssh.connect(
+                    host, port=int(port), username=username,
+                    client_keys=[private_key_path], known_hosts=None,
+                    connect_timeout=min(30, max(5, remaining)),
+                )
+                break
+            except (OSError, asyncssh.Error, asyncio.TimeoutError) as exc:
+                last_connect_error = exc
+                await asyncio.sleep(min(5, max(0, connect_deadline - time.monotonic())))
+        if conn is None:
+            raise RemoteModelBootstrapError(
+                f"Vast SSH endpoint {host}:{port} did not become reachable within "
+                f"{min(timeout_seconds, 180)} seconds. Last connection error: {last_connect_error}"
+            )
+        async with conn:
             proc = await conn.create_process(command)
             proc.stdin.write(hf_token + "\n")
             await proc.stdin.drain()
