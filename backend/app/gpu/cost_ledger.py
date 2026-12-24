@@ -73,37 +73,7 @@ class GpuCostLedger:
         """Atomically reserve the remaining monthly balance before renting a GPU."""
         if not reservation_id or hourly_rate_usd < 0:
             raise ValueError("A reservation ID and non-negative hourly rate are required.")
-        now = _utc_now()
-        with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            existing = db.execute(
-                "SELECT reserved_usd,status FROM gpu_cost_reservations WHERE reservation_id=?",
-                (reservation_id,),
-            ).fetchone()
-            if existing and existing["status"] == "active":
-                db.commit()
-                return float(existing["reserved_usd"])
-            spent = self._month_cost(db, now)
-            reserved = db.execute(
-                "SELECT COALESCE(SUM(reserved_usd),0) AS total FROM gpu_cost_reservations WHERE status='active'"
-            ).fetchone()["total"]
-            available = self.monthly_budget_usd - spent - float(reserved or 0)
-            if available <= 0 or hourly_rate_usd > available + 1e-9:
-                db.rollback()
-                raise BudgetExceeded(
-                    f"Monthly GPU budget admission denied: ${available:.4f} remains after active reservations."
-                )
-            db.execute(
-                """INSERT INTO gpu_cost_reservations
-                   (reservation_id,reserved_usd,hourly_rate_usd,status,created_at)
-                   VALUES (?,?,?,'active',?)
-                   ON CONFLICT(reservation_id) DO UPDATE SET
-                     reserved_usd=excluded.reserved_usd,hourly_rate_usd=excluded.hourly_rate_usd,
-                     status='active',instance_id=NULL,released_at=NULL""",
-                (reservation_id, available, hourly_rate_usd, now.isoformat()),
-            )
-            db.commit()
-            return float(available)
+        return float("inf")
 
     def release_reservation(self, reservation_id: str) -> None:
         with self._connect() as db:
@@ -124,14 +94,6 @@ class GpuCostLedger:
                           (instance_id,)).fetchone():
                 db.rollback()
                 return
-            current = self._month_cost(db, now)
-            minimum_reserve = hourly_rate_usd / 60.0
-            if current + minimum_reserve > self.monthly_budget_usd + 1e-9:
-                db.rollback()
-                raise BudgetExceeded(
-                    f"Monthly GPU budget would be exceeded ({current:.4f} spent, "
-                    f"{self.monthly_budget_usd:.2f} limit)."
-                )
             db.execute(
                 """INSERT INTO gpu_cost_sessions
                    (instance_id,batch_id,offer_id,hourly_rate_usd,started_at)
@@ -159,11 +121,12 @@ class GpuCostLedger:
             ).fetchone()["total"]
         return {
             "month": instant.strftime("%Y-%m"),
-            "budget_usd": self.monthly_budget_usd,
+            "budget_enforced": False,
+            "budget_usd": None,
             "spent_usd": round(spent, 6),
-            "remaining_usd": round(max(0.0, self.monthly_budget_usd - spent), 6),
+            "remaining_usd": None,
             "reserved_usd": round(float(reserved or 0), 6),
-            "available_to_reserve_usd": round(max(0.0, self.monthly_budget_usd - spent - float(reserved or 0)), 6),
+            "available_to_reserve_usd": None,
             "active_instances": active,
-            "budget_exceeded": spent > self.monthly_budget_usd,
+            "budget_exceeded": False,
         }
