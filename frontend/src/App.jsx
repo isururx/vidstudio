@@ -184,15 +184,18 @@ export default function App() {
         <div><span className="eyebrow">TIME LEFT TO SELECT</span><strong className={seconds <= 10 ? 'urgent' : ''}>00:{String(seconds).padStart(2, '0')}</strong></div>
         <div className="recommendation"><span className="star">✦</span><div><b>System recommendation</b><small>{recommended ? `${recommended.gpu_name} · ${money(recommended.dph_total)}/hr` : 'Finding eligible offers…'}</small></div></div>
       </section>
-      <div className="section-heading"><div><h2>Choose compute</h2><p>{session?.offers?.length || 0} eligible Vast.ai offers · Selection does not rent a GPU</p></div><button className="refresh" onClick={loadSelection} disabled={busy}>↻ Refresh</button></div>
-      <section className="gpu-grid">
-        {(session?.offers || []).map(offer => <article className={offer.offer_id === session.recommended_offer_id ? 'gpu-card recommended' : 'gpu-card'} key={offer.offer_id}>
-          {offer.offer_id === session.recommended_offer_id && <span className="recommend-tag">✦ RECOMMENDED</span>}
-          <div className="gpu-title"><div className="gpu-icon">▥</div><div><h3>{offer.gpu_name}</h3><small>Vast.ai offer #{offer.offer_id}</small></div></div>
-          <div className="metrics"><div><b>{offer.gpu_vram_gb} GB</b><small>GPU VRAM</small></div><div><b>{offer.system_ram_gb} GB</b><small>SYSTEM RAM</small></div><div><b>{offer.disk_gb} GB</b><small>DISK</small></div></div><div className="network-metrics"><span>↓ {offer.inet_down_mbps ?? '—'} Mbps</span><span>↑ {offer.inet_up_mbps ?? '—'} Mbps</span><small>Advertised network · 600 Mbps minimum each</small></div>
-          <div className="card-bottom"><div><strong>{money(offer.dph_total)}<small>/hr</small></strong><small>Estimated rental rate</small></div><button disabled={busy || seconds <= 0} onClick={() => resolve(offer.offer_id)}>Use this GPU</button></div>
-        </article>)}
-      </section>
+      <div className="section-heading"><div><h2>Choose compute</h2><p>Up to 10 offers per VRAM category · Selection does not rent a GPU</p></div><button className="refresh" onClick={loadSelection} disabled={busy}>↻ Refresh</button></div>
+      {Object.entries(session?.offer_categories || {}).map(([category, offers]) => <section key={category}>
+        <div className="section-heading"><div><h2>{category}</h2><p>{offers.length} eligible offers · 600 Mbps minimum download and upload</p></div></div>
+        <div className="gpu-grid">
+          {offers.map(offer => <article className={offer.offer_id === session.recommended_offer_id ? 'gpu-card recommended' : 'gpu-card'} key={offer.offer_id}>
+            {offer.offer_id === session.recommended_offer_id && <span className="recommend-tag">✦ RECOMMENDED</span>}
+            <div className="gpu-title"><div className="gpu-icon">▥</div><div><h3>{offer.gpu_name}</h3><small>Vast.ai offer #{offer.offer_id}</small></div></div>
+            <div className="metrics"><div><b>{offer.gpu_vram_gb} GB</b><small>GPU VRAM</small></div><div><b>{offer.system_ram_gb} GB</b><small>SYSTEM RAM</small></div><div><b>{offer.disk_gb} GB</b><small>DISK</small></div></div><div className="network-metrics"><span>↓ {offer.inet_down_mbps ?? '—'} Mbps</span><span>↑ {offer.inet_up_mbps ?? '—'} Mbps</span><small>Advertised network · 600 Mbps minimum each</small></div>
+            <div className="card-bottom"><div><strong>{money(offer.dph_total)}<small>/hr</small></strong><small>Estimated rental rate</small></div><button disabled={busy || seconds <= 0} onClick={() => resolve(offer.offer_id)}>Use this GPU</button></div>
+          </article>)}
+        </div>
+      </section>)}
       {busy && <p className="hint">Loading offers or confirming your selection…</p>}
     </> : <>
       {provisioning?.status !== 'ready' ? <section className="job-panel provisioning-panel">
