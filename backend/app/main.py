@@ -61,26 +61,35 @@ async def gpu_offer_search_budget():
 
 @app.post('/api/gpu/selections')
 async def create_gpu_selection():
-    """Create a 60-second GPU offer selection; the recommendation is auto-picked on expiry."""
+    """Create a 60-second selection with up to ten 16 GB and ten 24 GB offers."""
     try:
         offers = await search_vast_offers(settings, limit=100)
-        eligible = [
-            offer for offer in offers
-            if offer.gpu_vram_gb >= settings.min_production_vram_gb
-            and offer.system_ram_gb >= settings.min_system_ram_gb
-            and offer.disk_gb >= settings.gpu_disk_gb
-            and offer.dph_total <= settings.gpu_hourly_rate_cap_usd
-            and (offer.inet_down_mbps or 0) >= 600
-            and (offer.inet_up_mbps or 0) >= 600
-        ]
+        from app.gpu.offer_categories import select_offer_categories
+        categories = select_offer_categories(
+            offers,
+            min_system_ram_gb=settings.min_system_ram_gb,
+            min_disk_gb=settings.gpu_disk_gb,
+            max_hourly_rate_usd=settings.gpu_hourly_rate_cap_usd,
+            min_network_mbps=600,
+            per_category=10,
+        )
+        eligible = [offer for group in categories.values() for offer in group]
         if not eligible:
-            raise HTTPException(status_code=404, detail='No GPU offers meet the configured production requirements.')
-        recommended = sorted(
-            eligible, key=lambda offer: (offer.dph_total, -offer.gpu_vram_gb, -float(offer.reliability or 0))
-        )[0]
+            raise HTTPException(
+                status_code=404,
+                detail='No 16 GB or 24 GB GPU offers meet the RAM, disk, price and 600/600 Mbps network requirements.',
+            )
+        recommended = min(
+            eligible,
+            key=lambda offer: (offer.dph_total, -float(offer.reliability or 0)),
+        )
         selection = GpuOfferSelection(settings.gpu_session_database_path, timeout_seconds=60)
         result = selection.create(eligible, recommended_offer_id=recommended.offer_id)
         result['recommended_offer'] = recommended.model_dump()
+        result['offer_categories'] = {
+            label: [offer.model_dump() for offer in group]
+            for label, group in categories.items()
+        }
         return result
     except HTTPException:
         raise
@@ -88,7 +97,6 @@ async def create_gpu_selection():
         raise HTTPException(status_code=429, detail=str(exc)) from exc
     except (VastApiError, GpuSelectionError, ValueError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-
 
 @app.get('/api/gpu/selections/{selection_id}')
 async def get_gpu_selection(selection_id: str):
