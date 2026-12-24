@@ -165,7 +165,7 @@ async def start_gpu_provisioning(
 async def gpu_provisioning_status(session_id: str):
     try:
         return InstanceProvisioningStore(
-            settings.gpu_session_database_path, timeout_seconds=1800
+            settings.gpu_session_database_path, timeout_seconds=7200
         ).get(session_id)
     except ProvisioningError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
