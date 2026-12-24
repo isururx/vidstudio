@@ -44,10 +44,6 @@ async def provision_and_verify(*, session_id: str, offer_id: int, settings: Sett
         # Avoid a second broad /bundles search; PUT /asks/{offer_id} is the
         # authoritative availability check when creating the rental.
         offer = GpuOffer.model_validate(saved_offer)
-        if (offer.inet_down_mbps or 0) < 600 or (offer.inet_up_mbps or 0) < 600:
-            raise RuntimeError(
-                f"Offer network does not meet 600 Mbps minimum (down={offer.inet_down_mbps}, up={offer.inet_up_mbps})."
-            )
         store.update(session_id, stage="creating_instance", progress=12,
                      details={"offer_download_mbps": offer.inet_down_mbps,
                               "offer_upload_mbps": offer.inet_up_mbps,
@@ -81,8 +77,6 @@ async def provision_and_verify(*, session_id: str, offer_id: int, settings: Sett
         # the offer threshold. These are provider metrics, not a synthetic speed test.
         down = state.get("inet_down") or state.get("inet_down_mbps")
         up = state.get("inet_up") or state.get("inet_up_mbps")
-        if down is not None and float(down) < 600 or up is not None and float(up) < 600:
-            raise RuntimeError(f"Instance network metrics below 600 Mbps (down={down}, up={up}).")
         store.update(session_id, stage="downloading_ltx_models", progress=45,
                      details={"instance_download_mbps": down, "instance_upload_mbps": up,
                               "model_download_timeout_seconds": settings.gpu_model_download_timeout_seconds})
