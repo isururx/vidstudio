@@ -62,8 +62,6 @@ class VastClient:
         payload = {
             "verified": {"eq": True},
             "rentable": {"eq": True},
-            "disk_space": {"gte": 150},
-            "gpu_ram": {"gte": 12000},
             "order": [["dph_total", "asc"]],
             "limit": max(1, min(limit, 500)),
             "type": "ondemand",
