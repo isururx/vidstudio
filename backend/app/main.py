@@ -7,11 +7,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import get_settings
 from app.gpu.offer_categories import select_offer_categories
 from app.gpu.offer_selection import GpuOfferSelection, GpuSelectionError
-from app.gpu.production_orchestrator import build_orchestrator
 from app.gpu.provisioning_service import provision_and_verify
 from app.gpu.provisioning_store import InstanceProvisioningStore, ProvisioningError
 from app.gpu.startup_cleanup import cleanup_previous_vidstudio_instances
-from app.gpu.vast_client import VastApiError
+from app.gpu.vast_client import VastApiError, VastClient
 from app.gpu.offer_search import search_vast_offers
 
 settings = get_settings()
@@ -32,9 +31,9 @@ app.add_middleware(
 @app.on_event("startup")
 async def cleanup_previous_gpu_instances_on_api_startup():
     """Stop previous VidStudio GPU rentals before accepting new setup requests."""
-    orchestrator = build_orchestrator(settings)
+    client = VastClient(settings.vast_api_key.get_secret_value(), base_url=settings.vast_api_base_url)
     result = await cleanup_previous_vidstudio_instances(
-        client=orchestrator.vast_client,
+        client=client,
         database_path=settings.gpu_session_database_path,
     )
     print(f"VidStudio startup GPU cleanup: {result}")
@@ -112,13 +111,13 @@ async def choose_gpu_offer(selection_id: str, offer_id: int):
 
 def _run_provisioning(session_id: str, offer_id: int) -> None:
     """Run provisioning in the API process; Redis and Celery are not required."""
-    orchestrator = build_orchestrator(settings)
+    client = VastClient(settings.vast_api_key.get_secret_value(), base_url=settings.vast_api_base_url)
     asyncio.run(
         provision_and_verify(
             session_id=session_id,
             offer_id=offer_id,
             settings=settings,
-            client=orchestrator.vast_client,
+            client=client,
         )
     )
 
