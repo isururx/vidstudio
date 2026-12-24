@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from app.gpu.session_manager import _instance_is_running
-from app.gpu.vast_client import VastClient
+from app.gpu.vast_client import VastApiError, VastClient
 
 
 async def cleanup_previous_vidstudio_instances(
@@ -23,32 +23,18 @@ async def cleanup_previous_vidstudio_instances(
     with sqlite3.connect(path, timeout=30) as db:
         candidates: set[int] = set()
         tables = {
-            row[0]
-            for row in db.execute(
+            row[0] for row in db.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'"
             ).fetchall()
         }
-        if "gpu_daily_sessions" in tables:
-            candidates.update(
-                int(row[0]) for row in db.execute(
-                    "SELECT DISTINCT instance_id FROM gpu_daily_sessions "
-                    "WHERE instance_id IS NOT NULL AND instance_id > 0"
-                ).fetchall()
-            )
-        if "gpu_batches" in tables:
-            candidates.update(
-                int(row[0]) for row in db.execute(
-                    "SELECT DISTINCT instance_id FROM gpu_batches "
-                    "WHERE instance_id IS NOT NULL AND instance_id > 0"
-                ).fetchall()
-            )
-        if "gpu_provisioning" in tables:
-            candidates.update(
-                int(row[0]) for row in db.execute(
-                    "SELECT DISTINCT instance_id FROM gpu_provisioning "
-                    "WHERE instance_id IS NOT NULL AND instance_id > 0"
-                ).fetchall()
-            )
+        for table in ("gpu_daily_sessions", "gpu_batches", "gpu_provisioning"):
+            if table in tables:
+                candidates.update(
+                    int(row[0]) for row in db.execute(
+                        f"SELECT DISTINCT instance_id FROM {table} "
+                        "WHERE instance_id IS NOT NULL AND instance_id > 0"
+                    ).fetchall()
+                )
 
     destroyed: list[int] = []
     already_stopped: list[int] = []
@@ -56,20 +42,21 @@ async def cleanup_previous_vidstudio_instances(
     for instance_id in sorted(candidates):
         try:
             state = await client.get_instance(instance_id)
-            if not state:
-                already_stopped.append(instance_id)
-                continue
-            if not _instance_is_running(state):
-                # Never issue a destructive request unless Vast explicitly says
-                # this tracked instance is running.
+            if not state or not _instance_is_running(state):
                 already_stopped.append(instance_id)
                 continue
             await client.destroy_instance(instance_id)
             destroyed.append(instance_id)
+        except VastApiError as exc:
+            # A 404 means the contract is already gone. This also makes
+            # simultaneous API/worker startup cleanup idempotent.
+            if "404" in str(exc):
+                already_stopped.append(instance_id)
+            else:
+                errors[str(instance_id)] = str(exc)
         except Exception as exc:
             errors[str(instance_id)] = str(exc)
 
-    # Reconcile local state only for instances confirmed stopped/destroyed.
     reconciled = set(destroyed + already_stopped)
     if reconciled:
         with sqlite3.connect(path, timeout=30) as db:
@@ -79,8 +66,7 @@ async def cleanup_previous_vidstudio_instances(
                 db.execute(
                     f"UPDATE gpu_daily_sessions SET status='stopped', active_batches=0, "
                     f"idle_deadline=NULL, ended_at=datetime('now') "
-                    f"WHERE instance_id IN ({placeholders})",
-                    ids,
+                    f"WHERE instance_id IN ({placeholders})", ids,
                 )
             if "gpu_batches" in tables:
                 db.execute(
@@ -88,16 +74,14 @@ async def cleanup_previous_vidstudio_instances(
                     f"error='GPU instance stopped during VidStudio service startup cleanup', "
                     f"lease_owner=NULL, lease_expires_at=NULL, updated_at=datetime('now') "
                     f"WHERE instance_id IN ({placeholders}) "
-                    f"AND status NOT IN ('completed','manually_stopped')",
-                    ids,
+                    f"AND status NOT IN ('completed','manually_stopped')", ids,
                 )
             if "gpu_provisioning" in tables:
                 db.execute(
                     f"UPDATE gpu_provisioning SET status='failed', stage='stopped_on_restart', "
                     f"progress=100, error='GPU instance stopped during VidStudio service startup cleanup', "
                     f"updated_at=datetime('now') WHERE instance_id IN ({placeholders}) "
-                    f"AND status NOT IN ('failed','stopped')",
-                    ids,
+                    f"AND status NOT IN ('failed','stopped')", ids,
                 )
 
     return {
