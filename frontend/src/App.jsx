@@ -168,7 +168,7 @@ export default function App() {
   return <main className="shell">
     <header className="topbar">
       <div className="brand"><span className="brand-mark">V</span><div><strong>VidStudio</strong><small>AI VIDEO STUDIO</small></div></div>
-      <span className="live"><i /> GPU CONTROL</span>
+      <span className="live"><i /> GPU CONTROL · NO APP-SIDE RENTAL CAPS</span>
     </header>
 
     <section className="intro">
@@ -184,14 +184,14 @@ export default function App() {
         <div><span className="eyebrow">TIME LEFT TO SELECT</span><strong className={seconds <= 10 ? 'urgent' : ''}>00:{String(seconds).padStart(2, '0')}</strong></div>
         <div className="recommendation"><span className="star">✦</span><div><b>System recommendation</b><small>{recommended ? `${recommended.gpu_name} · ${money(recommended.dph_total)}/hr` : 'Finding eligible offers…'}</small></div></div>
       </section>
-      <div className="section-heading"><div><h2>Choose compute</h2><p>Up to 10 offers per VRAM category · Selection does not rent a GPU</p></div><button className="refresh" onClick={loadSelection} disabled={busy}>↻ Refresh</button></div>
+      <div className="section-heading"><div><h2>Choose compute</h2><p>All available GPU offers · Select any machine to rent</p></div><button className="refresh" onClick={loadSelection} disabled={busy}>↻ Refresh</button></div>
       {Object.entries(session?.offer_categories || {}).map(([category, offers]) => <section key={category}>
-        <div className="section-heading"><div><h2>{category}</h2><p>{offers.length} eligible offers · 600 Mbps minimum download and upload</p></div></div>
+        <div className="section-heading"><div><h2>{category}</h2><p>{offers.length} available offers · No VidStudio hardware, price or network caps</p></div></div>
         <div className="gpu-grid">
           {offers.map(offer => <article className={offer.offer_id === session.recommended_offer_id ? 'gpu-card recommended' : 'gpu-card'} key={offer.offer_id}>
             {offer.offer_id === session.recommended_offer_id && <span className="recommend-tag">✦ RECOMMENDED</span>}
             <div className="gpu-title"><div className="gpu-icon">▥</div><div><h3>{offer.gpu_name}</h3><small>Vast.ai offer #{offer.offer_id}</small></div></div>
-            <div className="metrics"><div><b>{offer.gpu_vram_gb} GB</b><small>GPU VRAM</small></div><div><b>{offer.system_ram_gb} GB</b><small>SYSTEM RAM</small></div><div><b>{offer.disk_gb} GB</b><small>DISK</small></div></div><div className="network-metrics"><span>↓ {offer.inet_down_mbps ?? '—'} Mbps</span><span>↑ {offer.inet_up_mbps ?? '—'} Mbps</span><small>Advertised network · 600 Mbps minimum each</small></div>
+            <div className="metrics"><div><b>{offer.gpu_vram_gb} GB</b><small>GPU VRAM</small></div><div><b>{offer.system_ram_gb} GB</b><small>SYSTEM RAM</small></div><div><b>{offer.disk_gb} GB</b><small>DISK</small></div></div><div className="network-metrics"><span>↓ {offer.inet_down_mbps ?? '—'} Mbps</span><span>↑ {offer.inet_up_mbps ?? '—'} Mbps</span><small>Advertised network speed</small></div>
             <div className="card-bottom"><div><strong>{money(offer.dph_total)}<small>/hr</small></strong><small>Estimated rental rate</small></div><button disabled={busy || seconds <= 0} onClick={() => resolve(offer.offer_id)}>Use this GPU</button></div>
           </article>)}
         </div>
@@ -202,7 +202,7 @@ export default function App() {
         <div className="job-head"><div><p className="eyebrow">GPU INSTANCE CREATION</p><h2>{provisioning?.status === 'failed' ? 'Provisioning failed' : 'Preparing your GPU'}</h2><p className="job-id">Session {provisioning?.session_id || 'starting…'}</p></div><span className="status-pill">{provisioning?.status || 'starting'}</span></div>
         <div className="progress-track"><span className={provisioning?.status === 'failed' ? 'progress-failed' : 'progress-active'} style={{width: `${provisioning?.progress || 4}%`}} /></div>
         <h3>{String(provisioning?.stage || 'queueing').replaceAll('_',' ')}</h3>
-        <p className="field-help">Instance creation: maximum 6 minutes. Hugging Face LTX-2.5 model download: maximum 10 minutes. GPU offer must advertise at least 600 Mbps upload and download.</p>
+        <p className="field-help">Vast.ai provisions the selected machine. VidStudio does not apply a monthly rental budget, hourly price cap, VRAM/RAM/disk minimum or network-speed requirement.</p>
         <div className="job-line"><span>Vast.ai instance</span><b>{provisioning?.instance_id || 'Waiting for allocation'}</b></div>
         <div className="job-line"><span>Offer download</span><b>{provisioning?.details?.offer_download_mbps ?? 'Checking'} Mbps</b></div>
         <div className="job-line"><span>Offer upload</span><b>{provisioning?.details?.offer_upload_mbps ?? 'Checking'} Mbps</b></div>
