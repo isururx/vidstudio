@@ -137,10 +137,9 @@ class OfferSearchManager:
 
 
 async def search_vast_offers(settings: Settings, *, limit: int = 100) -> list[GpuOffer]:
-    manager = OfferSearchManager(
-        settings.vast_search_database_path,
-        daily_search_limit=settings.vast_search_daily_limit,
-        daily_row_limit=settings.vast_search_daily_row_limit,
-        cache_ttl_seconds=settings.vast_search_cache_ttl_seconds,
+    """Search Vast.ai directly without VidStudio-side daily quota enforcement."""
+    client = VastClient(
+        api_key=settings.vast_api_key.get_secret_value(),
+        base_url=settings.vast_api_base_url,
     )
-    return await manager.search(settings, limit=limit)
+    return await client.search_offers(limit=max(1, min(int(limit), 500)))
