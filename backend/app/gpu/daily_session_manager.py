@@ -49,7 +49,7 @@ class DailyGpuSessionManager:
         return self._now().date().isoformat()
 
     def accepting_batches(self) -> bool:
-        return self._now().strftime("%H:%M") < self.cutoff_time
+        return True
 
     async def acquire(self, *, offer_id: int, hourly_rate_usd: float,
                       disk_gb: int, template_hash: str, image: str,
