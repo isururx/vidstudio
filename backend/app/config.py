@@ -43,7 +43,7 @@ class Settings(BaseSettings):
     gpu_ssh_username: str = 'root'
     gpu_comfyui_directory: str = '/workspace/ComfyUI'
     gpu_ssh_private_key_path: str = ''
-    gpu_model_download_timeout_seconds: int = Field(default=600, ge=60, le=600)
+    gpu_model_download_timeout_seconds: int = Field(default=3600, ge=300, le=7200)
     hf_token: SecretStr = SecretStr('')
     r2_presigned_url_expiry_seconds: int = Field(default=3600, ge=60, le=86400)
 
