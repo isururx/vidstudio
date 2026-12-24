@@ -75,7 +75,7 @@ class OfferSearchManager:
                 db.rollback()
                 raise OfferSearchLimitError(
                     f"Daily Vast.ai search budget exhausted ({searches}/{self.daily_search_limit} searches, "
-                    f"{rows}/{self.daily_row_limit} rows). Cached results remain available for 10 minutes."
+                    f"{rows}/{self.daily_row_limit} rows). Cached results remain available for {self.cache_ttl_seconds // 60} minutes."
                 )
 
             client = VastClient(
