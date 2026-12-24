@@ -1,3 +1,4 @@
+import asyncio
 import hmac
 import json
 from pathlib import Path
@@ -10,6 +11,7 @@ from redis.exceptions import RedisError
 
 from app.config import get_settings
 from app.gpu.production_orchestrator import build_orchestrator
+from app.gpu.startup_cleanup import cleanup_previous_vidstudio_instances
 from app.gpu.schemas import OfferSearchResponse, GpuOffer
 from app.gpu.offer_search import OfferSearchLimitError, OfferSearchManager, search_vast_offers
 from app.gpu.transfer_service import TransferError, receive_output_stream
@@ -26,6 +28,17 @@ from app.worker.tasks import run_gpu_batch
 settings = get_settings()
 app = FastAPI(title='VidStudio API', version='0.3.0', description='Personal AI video studio — GPU orchestration and job queue.')
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origin_list, allow_credentials=True, allow_methods=['*'], allow_headers=['*'])
+
+
+@app.on_event('startup')
+async def cleanup_previous_gpu_instances_on_api_startup():
+    """Stop old VidStudio GPU rentals before accepting new API work."""
+    orchestrator = build_orchestrator(settings)
+    result = await cleanup_previous_vidstudio_instances(
+        client=orchestrator.vast_client,
+        database_path=settings.gpu_session_database_path,
+    )
+    print(f'VidStudio startup GPU cleanup: {result}')
 
 
 @app.get('/health')
