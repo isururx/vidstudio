@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     vast_search_database_path: str = 'data/vast_search.sqlite3'
     vast_search_daily_limit: int = Field(default=10, ge=1, le=100)
     vast_search_daily_row_limit: int = Field(default=1000, ge=100, le=10000)
-    vast_search_cache_ttl_seconds: int = Field(default=600, ge=60, le=3600)
+    vast_search_cache_ttl_seconds: int = Field(default=1800, ge=60, le=3600)
     gpu_idle_timeout_seconds: int = Field(default=300, ge=30, le=3600)
     gpu_session_timezone: str = 'Asia/Colombo'
     gpu_daily_cutoff_time: str = '23:15'
