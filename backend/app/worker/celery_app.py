@@ -8,7 +8,7 @@ celery_app = Celery(
     "vidstudio",
     broker=settings.redis_url,
     backend=settings.redis_url,
-    include=["app.worker.tasks"],
+    include=["app.worker.tasks", "app.worker.provisioning_tasks"],
 )
 celery_app.conf.update(
     task_serializer="json",

@@ -10,13 +10,15 @@ from redis.exceptions import RedisError
 
 from app.config import get_settings
 from app.gpu.production_orchestrator import build_orchestrator
-from app.gpu.schemas import OfferSearchResponse
-from app.gpu.service import discover_ranked_offers
+from app.gpu.schemas import OfferSearchResponse, GpuOffer
+from app.gpu.offer_search import OfferSearchLimitError, OfferSearchManager, search_vast_offers
 from app.gpu.transfer_service import TransferError, receive_output_stream
 from app.gpu.vast_client import VastApiError
 from app.gpu.session_manager import SessionLifecycleError
 from app.gpu.cost_ledger import GpuCostLedger
 from app.gpu.offer_selection import GpuOfferSelection, GpuSelectionError
+from app.gpu.provisioning_store import InstanceProvisioningStore, ProvisioningError
+from app.worker.provisioning_tasks import provision_gpu_instance
 from app.jobs.schemas import BatchSubmitRequest, BatchSubmitResponse
 from app.worker.celery_app import celery_app
 from app.worker.tasks import run_gpu_batch
@@ -32,42 +34,69 @@ async def health():
 
 
 @app.get('/api/gpu/offers', response_model=OfferSearchResponse)
-async def gpu_offers(limit: int = Query(default=100, ge=1, le=500)):
+async def gpu_offers(limit: int = Query(default=100, ge=1, le=100)):
     try:
-        offers = await discover_ranked_offers(settings, limit=limit)
+        offers = await search_vast_offers(settings, limit=limit)
+        from app.gpu.offer_selector import rank_offers
+        offers = rank_offers(offers, min_vram_gb=settings.min_production_vram_gb, min_system_ram_gb=settings.min_system_ram_gb, min_disk_gb=settings.min_disk_gb, max_hourly_rate_usd=settings.max_gpu_hourly_rate_usd)
+    except OfferSearchLimitError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
     except (VastApiError, ValueError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return OfferSearchResponse(count=len(offers), offers=offers)
 
 
 
+@app.get('/api/gpu/offers/budget')
+async def gpu_offer_search_budget():
+    manager = OfferSearchManager(
+        settings.vast_search_database_path,
+        daily_search_limit=settings.vast_search_daily_limit,
+        daily_row_limit=settings.vast_search_daily_row_limit,
+        cache_ttl_seconds=settings.vast_search_cache_ttl_seconds,
+    )
+    return manager.usage()
+
+
 
 @app.post('/api/gpu/selections')
 async def create_gpu_selection():
-    """Create a 60-second GPU offer selection; the recommendation is auto-picked on expiry."""
+    """Create a 60-second selection with up to ten 16 GB and ten 24 GB offers."""
     try:
-        offers = await build_orchestrator(settings).vast_client.search_offers(limit=500)
-        eligible = [
-            offer for offer in offers
-            if offer.gpu_vram_gb >= settings.min_production_vram_gb
-            and offer.system_ram_gb >= settings.min_system_ram_gb
-            and offer.disk_gb >= settings.gpu_disk_gb
-            and offer.dph_total <= settings.gpu_hourly_rate_cap_usd
-        ]
+        offers = await search_vast_offers(settings, limit=100)
+        from app.gpu.offer_categories import select_offer_categories
+        categories = select_offer_categories(
+            offers,
+            min_system_ram_gb=settings.min_system_ram_gb,
+            min_disk_gb=settings.gpu_disk_gb,
+            max_hourly_rate_usd=settings.gpu_hourly_rate_cap_usd,
+            min_network_mbps=600,
+            per_category=10,
+        )
+        eligible = [offer for group in categories.values() for offer in group]
         if not eligible:
-            raise HTTPException(status_code=404, detail='No GPU offers meet the configured production requirements.')
-        recommended = sorted(
-            eligible, key=lambda offer: (offer.dph_total, -offer.gpu_vram_gb, -float(offer.reliability or 0))
-        )[0]
+            raise HTTPException(
+                status_code=404,
+                detail='No 16 GB or 24 GB GPU offers meet the RAM, disk, price and 600/600 Mbps network requirements.',
+            )
+        recommended = min(
+            eligible,
+            key=lambda offer: (offer.dph_total, -float(offer.reliability or 0)),
+        )
         selection = GpuOfferSelection(settings.gpu_session_database_path, timeout_seconds=60)
         result = selection.create(eligible, recommended_offer_id=recommended.offer_id)
         result['recommended_offer'] = recommended.model_dump()
+        result['offer_categories'] = {
+            label: [offer.model_dump() for offer in group]
+            for label, group in categories.items()
+        }
         return result
     except HTTPException:
         raise
+    except OfferSearchLimitError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
     except (VastApiError, GpuSelectionError, ValueError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-
 
 @app.get('/api/gpu/selections/{selection_id}')
 async def get_gpu_selection(selection_id: str):
@@ -84,6 +113,40 @@ async def choose_gpu_offer(selection_id: str, offer_id: int = Query(gt=0)):
     except GpuSelectionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+
+
+@app.post('/api/gpu/instances/provision')
+async def start_gpu_provisioning(selection_id: str):
+    try:
+        selection = GpuOfferSelection(settings.gpu_session_database_path).get(selection_id)
+        offer_id = selection.get('selected_offer_id')
+        if not offer_id:
+            raise HTTPException(status_code=409, detail='Select a GPU offer before provisioning.')
+        store = InstanceProvisioningStore(settings.gpu_session_database_path, timeout_seconds=960)
+        selected_offer = next((item for item in selection.get('offers', []) if int(item['offer_id']) == int(offer_id)), None)
+        if selected_offer is None:
+            raise HTTPException(status_code=409, detail='Selected GPU offer is missing from its saved selection snapshot.')
+        session = store.create(int(offer_id), offer_snapshot=selected_offer)
+        task = provision_gpu_instance.apply_async(kwargs={'session_id': session['session_id'], 'offer_id': int(offer_id)}, task_id=f"provision-{session['session_id']}")
+        return {**session, 'task_id': task.id}
+    except HTTPException:
+        raise
+    except (ProvisioningError, GpuSelectionError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f'Could not start GPU provisioning: {exc}') from exc
+
+@app.get('/api/gpu/instances/provision/{session_id}')
+async def gpu_provisioning_status(session_id: str):
+    try:
+        return InstanceProvisioningStore(settings.gpu_session_database_path, timeout_seconds=360).get(session_id)
+    except ProvisioningError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+@app.get('/api/gpu/instances/active')
+async def active_gpu_instance():
+    store = InstanceProvisioningStore(settings.gpu_session_database_path, timeout_seconds=360)
+    return store.latest_ready() or {'status': 'not_ready'}
 
 @app.get('/api/gpu/instances/{instance_id}')
 async def gpu_instance_status(instance_id: int):
@@ -134,6 +197,9 @@ async def submit_batch(request: BatchSubmitRequest):
         raise
     except Exception as exc:
         raise HTTPException(status_code=503, detail='Could not verify daily GPU admission window.') from exc
+    ready = InstanceProvisioningStore(settings.gpu_session_database_path, timeout_seconds=360).latest_ready()
+    if not ready or int(ready['offer_id']) != request.offer_id:
+        raise HTTPException(status_code=409, detail='A matching GPU instance must be provisioned and LTX-2.5 verified before video generation.')
     redis_client = Redis.from_url(settings.redis_url, decode_responses=True)
     key = f'vidstudio:batch-submit:{request.batch_id}'
     try:
@@ -158,6 +224,35 @@ async def submit_batch(request: BatchSubmitRequest):
     finally:
         redis_client.close()
     return BatchSubmitResponse(batch_id=request.batch_id, task_id=task.id, status='queued')
+
+
+@app.get('/api/media/presign')
+async def presign_media_download(key: str = Query(min_length=1, max_length=1024)):
+    """Return a short-lived signed R2 URL for a verified generated video."""
+    if not key.startswith("reels/") or ".." in Path(key).parts or "\\" in key:
+        raise HTTPException(status_code=400, detail="Invalid media object key.")
+    if not all((settings.r2_account_id, settings.r2_access_key_id.get_secret_value(),
+                settings.r2_secret_access_key.get_secret_value(), settings.r2_bucket)):
+        raise HTTPException(status_code=503, detail="R2 storage is not configured.")
+    import boto3
+    from botocore.config import Config
+    client = boto3.client(
+        "s3",
+        endpoint_url=f"https://{settings.r2_account_id}.r2.cloudflarestorage.com",
+        aws_access_key_id=settings.r2_access_key_id.get_secret_value(),
+        aws_secret_access_key=settings.r2_secret_access_key.get_secret_value(),
+        region_name="auto",
+        config=Config(signature_version="s3v4"),
+    )
+    try:
+        url = client.generate_presigned_url(
+            "get_object",
+            Params={"Bucket": settings.r2_bucket, "Key": key},
+            ExpiresIn=settings.r2_presigned_url_expiry_seconds,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Could not create a secure media download link.") from exc
+    return {"url": url, "expires_in": settings.r2_presigned_url_expiry_seconds}
 
 
 @app.get('/api/jobs/batches/{batch_id}')

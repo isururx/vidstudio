@@ -49,7 +49,7 @@ class DailyGpuSessionManager:
         return self._now().date().isoformat()
 
     def accepting_batches(self) -> bool:
-        return self._now().strftime("%H:%M") < self.cutoff_time
+        return True
 
     async def acquire(self, *, offer_id: int, hourly_rate_usd: float,
                       disk_gb: int, template_hash: str, image: str,
@@ -107,11 +107,35 @@ class DailyGpuSessionManager:
                     "Could not verify the existing daily GPU; refusing to rent a replacement."
                 ) from exc
             if not _instance_is_running(state):
+                # Provider returned no running contract (for example
+                # {"instances": null}). Reconcile the stale daily row only
+                # when this is the sole active acquisition; never overwrite a
+                # session that another batch may still be using.
                 self.release_batch(instance_id)
-                raise SessionLifecycleError(
-                    "Existing daily GPU is not running; manual recovery is required."
-                )
-            return instance_id
+                with self._connect() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    row = db.execute(
+                        "SELECT active_batches,status FROM gpu_daily_sessions WHERE session_date=?",
+                        (today,),
+                    ).fetchone()
+                    if not row or row["status"] != "running" or int(row["active_batches"]) != 0:
+                        db.rollback()
+                        raise SessionLifecycleError(
+                            "Stale GPU record found, but other batches may still be attached; manual review required."
+                        )
+                    db.execute(
+                        """UPDATE gpu_daily_sessions SET instance_id=-1, offer_id=?,
+                           hourly_rate_usd=?, status='provisioning', active_batches=1,
+                           last_activity_at=?, idle_deadline=NULL, ended_at=NULL
+                           WHERE session_date=? AND status='running' AND active_batches=0""",
+                        (offer_id, hourly_rate_usd, self._now().isoformat(), today),
+                    )
+                    db.commit()
+                self.ledger.end_instance(instance_id)
+                self.ledger.release_reservation(f"daily:{today}")
+                creator = True
+            else:
+                return instance_id
 
         # Reserve the full remaining monthly balance atomically before the
         # provider call. A single warm GPU owns this reservation until shutdown.
