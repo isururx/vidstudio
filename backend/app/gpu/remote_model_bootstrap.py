@@ -1,4 +1,4 @@
-""""Secure SSH-based Hugging Face model bootstrap on a Vast.ai instance."""
+"""Install ComfyUI and bootstrap the required LTX-2.5 models over SSH."""
 from __future__ import annotations
 
 import asyncio
@@ -38,21 +38,55 @@ async def download_ltx_models_over_ssh(
 
     started = time.monotonic()
     files = MODEL_PROFILES["video"]
+    items = [
+        {"repo_id": model.repo_id, "filename": f"{model.directory}/{model.filename}"}
+        for model in files
+    ]
     remote_script = r'''
-import json, sys
+import json, os, shutil, subprocess, sys, time
 from pathlib import Path
-from huggingface_hub import hf_hub_download
 
 root = Path(sys.argv[1]).expanduser()
+port = int(sys.argv[2])
 token = sys.stdin.readline().strip()
 if not token:
     raise RuntimeError("HF token was not received over SSH stdin")
 
-items = json.loads(sys.argv[2])
-print(json.dumps({"event": "bootstrap_started", "total": len(items)}), flush=True)
+def emit(event, **data):
+    print(json.dumps({"event": event, **data}), flush=True)
+
+root.parent.mkdir(parents=True, exist_ok=True)
+if not (root / "main.py").is_file():
+    emit("installing_comfyui", directory=str(root))
+    if root.exists() and any(root.iterdir()):
+        raise RuntimeError(f"ComfyUI directory exists but is not a ComfyUI checkout: {root}")
+    root.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["git", "clone", "--depth", "1", "https://github.com/comfyanonymous/ComfyUI.git", str(root)],
+        check=True,
+    )
+
+python = sys.executable
+emit("installing_comfyui_dependencies")
+subprocess.run([python, "-m", "pip", "install", "--upgrade", "pip"], check=True)
+subprocess.run([python, "-m", "pip", "install", "-r", str(root / "requirements.txt")], check=True)
+subprocess.run([python, "-m", "pip", "install", "huggingface_hub"], check=True)
+
+try:
+    import torch
+except Exception as exc:
+    raise RuntimeError(f"PyTorch is not installed in ComfyUI's Python environment: {exc}")
+if not torch.cuda.is_available():
+    raise RuntimeError("PyTorch cannot access CUDA on this GPU. ComfyUI will not be started with a CPU-only environment.")
+emit("comfyui_dependencies_ready", torch_version=torch.__version__, cuda_version=torch.version.cuda,
+     gpu_name=torch.cuda.get_device_name(0))
+
+items = json.loads(sys.argv[3])
 for index, item in enumerate(items, 1):
     target = root / "models"
     target.mkdir(parents=True, exist_ok=True)
+    emit("downloading_model", index=index, total=len(items), filename=item["filename"])
+    from huggingface_hub import hf_hub_download
     path = hf_hub_download(
         repo_id=item["repo_id"],
         filename=item["filename"],
@@ -62,37 +96,44 @@ for index, item in enumerate(items, 1):
     p = Path(path)
     if not p.is_file() or p.stat().st_size <= 0:
         raise RuntimeError("Downloaded model is missing or empty: " + str(p))
-    print(json.dumps({
-        "event": "model_downloaded",
-        "index": index,
-        "total": len(items),
-        "filename": item["filename"],
-        "size_bytes": p.stat().st_size,
-        "path": str(p),
-    }), flush=True)
-print(json.dumps({"event": "bootstrap_complete", "downloaded": len(items)}), flush=True)
+    emit("model_downloaded", index=index, total=len(items), filename=item["filename"],
+         size_bytes=p.stat().st_size, path=str(p))
+
+pid_file = root / "vidstudio-comfyui.pid"
+log_file = root / "vidstudio-comfyui.log"
+existing_pid = None
+if pid_file.is_file():
+    try:
+        existing_pid = int(pid_file.read_text().strip())
+        os.kill(existing_pid, 0)
+    except Exception:
+        existing_pid = None
+if existing_pid is None:
+    log = open(log_file, "ab", buffering=0)
+    process = subprocess.Popen(
+        [python, str(root / "main.py"), "--listen", "0.0.0.0", "--port", str(port)],
+        cwd=str(root), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    pid_file.write_text(str(process.pid))
+    emit("comfyui_starting", pid=process.pid, port=port)
+else:
+    emit("comfyui_already_running", pid=existing_pid, port=port)
+
+emit("bootstrap_complete", downloaded=len(items))
 '''
-    items = [{"repo_id": f.repo_id, "filename": f"{f.directory}/{f.filename}"} for f in files]
-    script_arg = shlex.quote(remote_script)
-    root_arg = shlex.quote(comfyui_dir)
     items_arg = shlex.quote(json.dumps(items))
     command = (
         "set -eu; "
-        "for PY in "
-        "/workspace/ComfyUI/.venv/bin/python "
-        "/workspace/ComfyUI/venv/bin/python "
-        "/venv/main/bin/python "
-        "/opt/venv/bin/python "
-        "/usr/local/bin/python3 "
-        "/usr/bin/python3 "
-        "python3 python; do "
-        "if command -v \"$PY\" >/dev/null 2>&1 && "
-        "\"$PY\" -c 'import huggingface_hub' >/dev/null 2>&1; then "
-        "exec \"$PY\" -u -c " + script_arg + " " + root_arg + " " + items_arg + "; "
-        "fi; "
+        "PY=''; "
+        "for CANDIDATE in /workspace/ComfyUI/.venv/bin/python "
+        "/workspace/ComfyUI/venv/bin/python /venv/main/bin/python "
+        "/opt/venv/bin/python /usr/local/bin/python3 /usr/bin/python3 python3 python; do "
+        "if command -v \"$CANDIDATE\" >/dev/null 2>&1; then PY=\"$CANDIDATE\"; break; fi; "
         "done; "
-        "echo 'No Python interpreter with huggingface_hub found. Checked ComfyUI and common Python paths.' >&2; "
-        "exit 127"
+        "if [ -z \"$PY\" ]; then echo 'No Python interpreter found on the GPU instance.' >&2; exit 127; fi; "
+        "exec \"$PY\" -u -c " + shlex.quote(remote_script) + " "
+        + shlex.quote(comfyui_dir) + " 8188 " + items_arg
     )
 
     try:
@@ -126,7 +167,6 @@ print(json.dumps({"event": "bootstrap_complete", "downloaded": len(items)}), flu
             proc.stdin.write(hf_token + "\n")
             await proc.stdin.drain()
             proc.stdin.write_eof()
-
             progress: list[dict[str, Any]] = []
             stderr_chunks: list[str] = []
 
@@ -137,7 +177,9 @@ print(json.dumps({"event": "bootstrap_complete", "downloaded": len(items)}), flu
                     except json.JSONDecodeError:
                         event = {"event": "log", "message": line.rstrip()}
                     progress.append(event)
-                    await progress_callback(event, len(progress), len(files))
+                    await progress_callback(event, len([
+                        item for item in progress if item.get("event") == "model_downloaded"
+                    ]), len(files))
 
             async def read_stderr() -> None:
                 async for line in proc.stderr:
@@ -153,36 +195,37 @@ print(json.dumps({"event": "bootstrap_complete", "downloaded": len(items)}), flu
             except asyncio.TimeoutError as exc:
                 proc.terminate()
                 raise RemoteModelBootstrapError(
-                    f"LTX-2.5 Hugging Face download exceeded {timeout_seconds} seconds."
+                    f"ComfyUI installation/model bootstrap exceeded {timeout_seconds} seconds."
                 ) from exc
-
             await asyncio.gather(stdout_task, stderr_task)
+
             if proc.exit_status != 0:
-                stderr = "".join(stderr_chunks)[-4000:]
+                stderr = "".join(stderr_chunks)[-6000:]
                 raise RemoteModelBootstrapError(
-                    f"Remote Hugging Face download failed (exit {proc.exit_status}): {stderr or 'No stderr output.'}"
+                    f"Remote ComfyUI/model setup failed (exit {proc.exit_status}): "
+                    f"{stderr or 'No stderr output.'}"
                 )
 
             downloaded = [
-                event for event in progress
-                if event.get("event") == "model_downloaded"
+                event for event in progress if event.get("event") == "model_downloaded"
             ]
             expected = {item["filename"] for item in items}
             confirmed = {event.get("filename") for event in downloaded}
             missing = sorted(expected - confirmed)
             if len(downloaded) != len(files) or missing:
-                stderr = "".join(stderr_chunks)[-4000:]
                 raise RemoteModelBootstrapError(
-                    "Remote command exited successfully but did not confirm every model download. "
-                    f"Confirmed {len(downloaded)}/{len(files)}; missing: {', '.join(missing) or 'unknown'}. "
-                    f"Remote stderr: {stderr or 'No stderr output.'}"
+                    "Remote setup exited successfully without confirming every LTX model. "
+                    f"Confirmed {len(downloaded)}/{len(files)}; missing: {', '.join(missing) or 'unknown'}."
                 )
+            if not any(event.get("event") in {"comfyui_starting", "comfyui_already_running"} for event in progress):
+                raise RemoteModelBootstrapError("LTX models downloaded but ComfyUI startup was not confirmed.")
 
             return {
                 "downloaded": downloaded,
+                "setup_events": progress,
                 "elapsed_seconds": round(time.monotonic() - started, 1),
             }
     except RemoteModelBootstrapError:
         raise
     except Exception as exc:
-        raise RemoteModelBootstrapError(f"Could not download LTX-2.5 models over SSH: {exc}") from exc
+        raise RemoteModelBootstrapError(f"Could not install ComfyUI/LTX-2.5 over SSH: {exc}") from exc
