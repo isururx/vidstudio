@@ -28,11 +28,18 @@ class VastClient:
         return {"Authorization": f"Bearer {self._api_key}"}
 
     async def _request(self, method: str, path: str, **kwargs) -> Any:
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
-            request_method = getattr(client, method.lower())
-            response = await request_method(
-                f"{self._base_url}{path}", headers=self._headers(), **kwargs
-            )
+        try:
+            async with httpx.AsyncClient(timeout=self._timeout) as client:
+                request_method = getattr(client, method.lower())
+                response = await request_method(
+                    f"{self._base_url}{path}", headers=self._headers(), **kwargs
+                )
+        except httpx.TimeoutException as exc:
+            raise VastApiError(
+                f"Vast.ai request timed out after {self._timeout:g} seconds ({method} {path})."
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise VastApiError(f"Vast.ai network request failed ({method} {path}): {exc}") from exc
         if response.status_code >= 400:
             detail = response.text[:500]
             if response.status_code in (401, 403):
