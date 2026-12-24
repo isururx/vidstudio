@@ -92,10 +92,22 @@ class DailyGpuSessionManager:
                 raise SessionLifecycleError(
                     "Daily GPU provisioning is already owned by another worker; retry this batch shortly."
                 )
+            elif row["status"] in {"provision_failed", "stopped", "budget_blocked"}:
+                # Permit a fresh user-selected GPU after a terminal failed/stopped session.
+                # Running/provisioning sessions remain protected from duplicate rentals.
+                db.execute(
+                    """UPDATE gpu_daily_sessions SET instance_id=-1, offer_id=?,
+                       hourly_rate_usd=?, status='provisioning', active_batches=1,
+                       last_activity_at=?, idle_deadline=NULL, ended_at=NULL
+                       WHERE session_date=?""",
+                    (offer_id, hourly_rate_usd, now, today),
+                )
+                db.commit()
+                creator = True
             else:
                 db.rollback()
                 raise SessionLifecycleError(
-                    f"Today's GPU session is {row['status']}; refusing an unsafe second rental."
+                    f"GPU session is {row['status']}; cannot start another rental while its state is active or uncertain."
                 )
 
         if not creator:
@@ -137,20 +149,8 @@ class DailyGpuSessionManager:
             else:
                 return instance_id
 
-        # Reserve the full remaining monthly balance atomically before the
-        # provider call. A single warm GPU owns this reservation until shutdown.
+        # No VidStudio monthly budget gate. Vast.ai account balance and provider rules still apply.
         reservation_id = f"daily:{today}"
-        try:
-            self.ledger.reserve_budget(
-                reservation_id=reservation_id, hourly_rate_usd=hourly_rate_usd
-            )
-        except Exception:
-            with self._connect() as db:
-                db.execute(
-                    "UPDATE gpu_daily_sessions SET status='budget_blocked',active_batches=0 WHERE session_date=? AND status='provisioning'",
-                    (today,),
-                )
-            raise
         instance_id = None
         try:
             instance_id = await self.client.create_instance(
