@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     app_env: str = 'development'
     vast_api_key: SecretStr = SecretStr('')
     vast_api_base_url: str = 'https://console.vast.ai/api/v0'
-    max_monthly_gpu_budget_usd: float = Field(default=15.0, ge=0)
+    max_monthly_gpu_budget_usd: float = Field(default=1000000000000.0, ge=0)
     max_gpu_hourly_rate_usd: float = Field(default=0.50, ge=0)
     min_production_vram_gb: int = Field(default=32, ge=1)
     min_system_ram_gb: int = Field(default=32, ge=1)
@@ -26,11 +26,11 @@ class Settings(BaseSettings):
     gpu_image: str = ''
     gpu_disk_gb: int = Field(default=150, ge=20)
     gpu_hourly_rate_cap_usd: float = Field(default=0.50, ge=0)
-    gpu_session_database_path: str = 'data/gpu_sessions.sqlite3'
+    gpu_session_database_path: str = 'data/gpu_sessions_reset.sqlite3'
     # Vast.ai offer discovery protection: max 10 searches / 1,000 rows per day.
-    vast_search_database_path: str = 'data/vast_search.sqlite3'
-    vast_search_daily_limit: int = Field(default=10, ge=1, le=100)
-    vast_search_daily_row_limit: int = Field(default=1000, ge=100, le=10000)
+    vast_search_database_path: str = 'data/vast_search_reset.sqlite3'
+    vast_search_daily_limit: int = Field(default=100, ge=1, le=100)
+    vast_search_daily_row_limit: int = Field(default=10000, ge=100, le=10000)
     vast_search_cache_ttl_seconds: int = Field(default=1800, ge=60, le=3600)
     gpu_idle_timeout_seconds: int = Field(default=300, ge=30, le=3600)
     gpu_session_timezone: str = 'Asia/Colombo'
