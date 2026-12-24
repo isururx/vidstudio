@@ -1,5 +1,8 @@
 """Celery application for asynchronous GPU batch jobs."""
+import asyncio
+
 from celery import Celery
+from celery.signals import worker_ready
 
 from app.config import get_settings
 
@@ -29,3 +32,17 @@ celery_app.conf.update(
         },
     },
 )
+
+
+@worker_ready.connect
+def cleanup_previous_gpu_instances_on_worker_startup(**kwargs):
+    """Stop old VidStudio GPU rentals before the worker consumes new jobs."""
+    from app.gpu.production_orchestrator import build_orchestrator
+    from app.gpu.startup_cleanup import cleanup_previous_vidstudio_instances
+
+    orchestrator = build_orchestrator(settings)
+    result = asyncio.run(cleanup_previous_vidstudio_instances(
+        client=orchestrator.vast_client,
+        database_path=settings.gpu_session_database_path,
+    ))
+    print(f'VidStudio worker startup GPU cleanup: {result}')
