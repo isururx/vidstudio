@@ -3,6 +3,7 @@ from app.gpu.schemas import GpuOffer
 
 
 MIN_VRAM_GB = 32.0
+PREFERRED_VRAM_GB = 48.0
 MIN_SYSTEM_RAM_GB = 32.0
 MIN_DISK_GB = 150.0
 MIN_RELIABILITY = 0.98
@@ -18,22 +19,25 @@ def select_offer_categories(
     min_network_mbps: float = 0,
     per_category: int = 500,
 ) -> dict[str, list[GpuOffer]]:
-    """Return only offers meeting the user's LTX-2.5 capability requirements.
+    """Return only offers with known, sufficient LTX-2.5 host capabilities.
 
-    Price is used to rank qualifying offers, not as an artificial hourly cap.
+    No fixed hourly-price or network-speed ceiling is applied. Cheapest
+    compatible offers rank first; 48 GB+ cards win ties.
     """
     eligible = [
         offer for offer in offers
         if offer.gpu_vram_gb >= MIN_VRAM_GB
         and offer.system_ram_gb >= max(MIN_SYSTEM_RAM_GB, float(min_system_ram_gb))
         and offer.disk_gb >= max(MIN_DISK_GB, float(min_disk_gb))
-        and (offer.reliability is None or offer.reliability >= MIN_RELIABILITY)
-        and (offer.cuda_max_good is None or offer.cuda_max_good >= MIN_CUDA_VERSION)
+        and offer.reliability is not None
+        and offer.reliability >= MIN_RELIABILITY
+        and offer.cuda_max_good is not None
+        and offer.cuda_max_good >= MIN_CUDA_VERSION
     ]
     eligible.sort(
         key=lambda offer: (
             offer.dph_total,
-            -(offer.gpu_vram_gb >= 48),
+            -(offer.gpu_vram_gb >= PREFERRED_VRAM_GB),
             -float(offer.reliability or 0),
         )
     )
