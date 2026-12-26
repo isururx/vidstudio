@@ -30,7 +30,7 @@ If PowerShell blocks activation, run the app using the environment interpreter d
 
 ## Current status
 
-This is the first PySide6 UI foundation. It includes navigation for Dashboard, Create video, Generation queue, Video library and Settings. The Vast.ai API client, secure credential storage, ComfyUI workflow submission, persistent queue and video playback are not connected yet.
+This is the first PySide6 UI foundation. It includes navigation for Dashboard, Create video, Generation queue, Video library and Settings. The initial Vast.ai instance connection flow is implemented: instance ID/API key entry, OS credential storage, public ComfyUI port discovery, and `/system_stats` health checking. ComfyUI workflow submission, persistent queue, video download and playback are not connected yet.
 
 ## Planned implementation
 
