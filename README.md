@@ -2,21 +2,42 @@
 
 VidStudio is a Windows desktop client for generating LTX-2.5 videos on a manually provisioned Vast.ai GPU instance.
 
-The desktop app connects to your Vast.ai instance, discovers the exposed ComfyUI endpoint, submits video-generation requests, manages a persistent local queue, downloads completed videos to a folder you choose, and plays them locally.
+The active desktop implementation is **Python + PySide6**. The previous Tauri/React scaffold is retained temporarily under `desktop/` while the Python migration is developed in `desktop-python/`.
+
+## Run on Windows
+
+Requirements: Windows 10/11, Python 3.11+, and a manually provisioned Vast.ai instance with ComfyUI and LTX-2.5 for generation features.
+
+```powershell
+cd desktop-python
+py -3.11 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -e ".[dev]"
+python -m vidstudio.main
+```
+
+If PowerShell blocks environment activation:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m vidstudio.main
+```
+
+See [desktop-python/README.md](desktop-python/README.md) for details.
 
 ## V1 architecture
 
-- **Desktop:** Tauri 2
-- **Frontend:** React + TypeScript + Vite
-- **Native services:** Rust
+- **Desktop UI:** PySide6
+- **Application language:** Python 3.11+
 - **GPU provider:** Vast.ai (user-provisioned instance; no automatic rental or shutdown)
-- **Generation engine:** ComfyUI API + WebSocket
+- **Generation engine:** ComfyUI HTTP API + WebSocket
 - **Video model:** LTX-2.5
 - **Queue and job history:** local SQLite database
-- **Credentials:** Windows Credential Manager
+- **Credentials:** Windows Credential Manager via Python keyring
 - **Video outputs:** user-selected local folder
 
-There is no hosted backend, Redis, Celery, or cloud storage dependency in V1.
+There is no hosted backend, Redis, Celery, Supabase, or cloud storage dependency in V1.
 
 ## User workflow
 
@@ -30,39 +51,15 @@ There is no hosted backend, Redis, Celery, or cloud storage dependency in V1.
 
 **VidStudio does not create, rent, stop, or destroy Vast.ai instances.**
 
-## Development setup (Windows)
-
-Prerequisites:
-- Node.js 20 LTS or newer
-- Rust stable toolchain
-- Microsoft C++ Build Tools (MSVC)
-- WebView2 Runtime
-
-Install dependencies and run the desktop UI:
-
-```powershell
-cd desktop
-npm install
-npm run tauri dev
-```
-
-The current M0 scaffold provides the desktop shell and UI layout. Vast.ai connection, native folder selection, queue persistence, ComfyUI generation, and playback are not wired yet; those are the next implementation milestones.
-
-To create a Windows installer after implementation:
-
-```powershell
-npm run tauri build
-```
-
 ## Important connection note
 
 Do not assume that the public ComfyUI port is always 8188. Vast.ai may map container port 8188 to a different external host port. The instance must expose ComfyUI's port, and VidStudio will resolve the mapped endpoint from the instance details. SSH connection information is not a ComfyUI API endpoint.
 
 ## Development milestones
 
-See [docs/architecture.md](docs/architecture.md) for the complete architecture and recovery rules.
+See [docs/architecture.md](docs/architecture.md) for the detailed lifecycle and recovery rules.
 
-- M0: Tauri desktop foundation and UI shell — scaffolded
+- M0: PySide6 desktop foundation and UI shell — initial scaffold
 - M1: secure Vast.ai connection and ComfyUI health check
 - M2: single-job LTX-2.5 generation, download, and playback
 - M3: persistent sequential queue and restart recovery
@@ -71,5 +68,5 @@ See [docs/architecture.md](docs/architecture.md) for the complete architecture a
 ## Security
 
 - Keep your Vast.ai API key private.
-- Credentials must be stored in Windows Credential Manager, not frontend storage or SQLite.
+- Credentials must be stored in Windows Credential Manager, not UI state or SQLite.
 - Never commit API keys, instance access tokens, or private workflow assets.
