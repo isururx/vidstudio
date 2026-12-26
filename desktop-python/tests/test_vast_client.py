@@ -135,3 +135,34 @@ def test_connect_reports_caddy_basic_auth_requirement(mock_get):
     assert result.instance_status == "running"
     assert result.comfyui_reachable is False
     assert "Caddy Basic Authentication" in result.comfyui_message
+
+
+@patch("vidstudio.services.vast_client.httpx.get")
+def test_lists_running_instances_using_paginated_v1_api(mock_get):
+    first = Mock(
+        status_code=200,
+        is_error=False,
+        json=lambda: {
+            "instances": [
+                {"id": 11, "actual_status": "running", "label": "Comfy GPU"},
+                {"id": 12, "actual_status": "stopped", "label": "Old GPU"},
+            ],
+            "next_token": "page-two",
+        },
+    )
+    second = Mock(
+        status_code=200,
+        is_error=False,
+        json=lambda: {
+            "instances": [{"id": 13, "cur_state": "running", "label": "Second GPU"}],
+            "next_token": None,
+        },
+    )
+    mock_get.side_effect = [first, second]
+
+    result = VastClient("test-key").list_running_instances()
+
+    assert [item["id"] for item in result] == [11, 13]
+    assert mock_get.call_args_list[0].args[0].endswith("/api/v1/instances/")
+    assert mock_get.call_args_list[1].kwargs["params"]["after_token"] == "page-two"
+    assert mock_get.call_args_list[0].kwargs["headers"]["Authorization"] == "Bearer test-key"
