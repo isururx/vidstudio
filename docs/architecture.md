@@ -7,28 +7,29 @@ VidStudio is a Windows desktop client for submitting and monitoring LTX-2.5 vide
 ## V1 decisions
 
 - Platform: Windows 10/11 x64.
-- Desktop shell: Tauri 2.
-- UI: React + TypeScript + Vite.
+- Desktop UI: Python + PySide6.
+- Runtime: Python 3.11+.
 - GPU provider: Vast.ai, using a user-supplied instance ID and API key.
 - Generation engine: ComfyUI HTTP API and WebSocket.
 - Model/workflow: LTX-2.5, using an imported or bundled ComfyUI API-format workflow.
 - Queue: persistent local queue; one active generation per connected instance in V1.
 - Output: download to a user-selected local folder.
 - Local persistence: SQLite for connection profile metadata, job state, and output records.
+- Credentials: Windows Credential Manager through Python keyring.
 - No hosted VidStudio backend, Redis, Celery, cloud object storage, or automatic GPU lifecycle management in V1.
 
 ## Runtime architecture
 
 ```text
-React UI
-  | Tauri invoke/events
+PySide6 UI
+  | signals / slots
   v
-Tauri Rust core
+Python application services
   |-- Credential store (Windows Credential Manager / keyring)
   |-- SQLite (jobs, settings metadata, output index)
   |-- Vast.ai client (instance lookup only)
-  |-- ComfyUI HTTP client (/system_stats, /prompt, /history, /view)
-  |-- ComfyUI WebSocket client (/ws)
+  |-- ComfyUI client (HTTP /prompt, /history, /view)
+  |-- ComfyUI WebSocket monitor (/ws)
   |-- Download manager (stream output to selected folder)
   v
 Manually provisioned Vast.ai instance
@@ -38,12 +39,12 @@ Manually provisioned Vast.ai instance
 Generated output files
 ```
 
-The React layer must not receive or persist the raw Vast.ai API key. Rust commands own credentials and all network calls. The UI receives redacted connection status and job events.
+Keep API credentials out of UI widgets, SQLite, logs and crash reports. UI components should call application services and receive redacted connection status and job events.
 
 ## Connecting to an instance
 
 1. User enters a Vast.ai instance ID and API key.
-2. Rust calls the authenticated Vast.ai instance-details endpoint.
+2. Python calls the authenticated Vast.ai instance-details endpoint.
 3. Validate that the instance exists and is running.
 4. Resolve the ComfyUI public endpoint from the instance's public IP and exposed TCP port mapping for container port 8188.
 5. Probe ComfyUI with `GET /system_stats`.
@@ -77,17 +78,16 @@ Suggested job states: `queued`, `submitting`, `submission_unknown`, `running`, `
 
 ## Security
 
-- Store the Vast.ai API key in Windows Credential Manager through a Rust keyring integration.
-- Never put credentials in frontend localStorage, SQLite, URLs, logs, crash reports, or exported job metadata.
+- Store the Vast.ai API key using Windows Credential Manager through Python keyring.
+- Never put credentials in UI state, SQLite, URLs, logs, crash reports, or exported job metadata.
 - Redact authorization headers and sensitive response fields.
-- Restrict Tauri capabilities to the minimum required commands.
 - Validate the ComfyUI endpoint derived from the Vast.ai instance details before connecting.
-- Do not expose an arbitrary URL-fetch command to the frontend.
+- Do not expose an arbitrary URL-fetch command to UI components.
 
 ## Initial screens
 
-1. **Connection** — instance ID, API key setup, connection test, instance state, ComfyUI readiness.
-2. **Generate** — prompt, workflow/profile, resolution, duration, seed, output folder, submit.
+1. **Dashboard** — instance connection state and job summary.
+2. **Create video** — prompt, workflow/profile, resolution, duration, seed, output folder, submit.
 3. **Queue** — queued/running/completed/failed jobs, progress, retry, remove queued job.
 4. **Library / Player** — locally downloaded outputs, playback, reveal in Explorer, rename/delete local file.
 5. **Settings** — default output folder, workflow import, connection management.
@@ -99,28 +99,30 @@ vidstudio/
   README.md
   docs/
     architecture.md
-  desktop/
-    src/                 # React + TypeScript UI
-    src-tauri/
-      src/               # Rust commands and services
-      capabilities/
-      tauri.conf.json
+  desktop-python/
+    src/vidstudio/
+      main.py
+      ui/
+    tests/
   workflows/
-    ltx25/               # versioned API-format workflow templates
+    ltx25/
+  desktop/                 # previous Tauri scaffold retained during migration
 ```
 
 ## Delivery milestones
 
-### M0 — Desktop foundation
-- Tauri 2 + React + TypeScript project.
-- Windows development/build instructions.
-- Navigation shell and persistent settings.
+### M0 — Python desktop foundation
+- PySide6 application entry point and Windows setup.
+- Navigation shell and dashboard UI.
+- Python dependency/project configuration.
 
 ### M1 — Vast.ai connection
-- Secure API-key storage.
-- Instance lookup and state validation.
-- ComfyUI endpoint resolution from port mappings.
-- ComfyUI health check.
+- Secure API-key storage through Windows Credential Manager (`keyring`).
+- Instance lookup and running-state validation using Bearer authentication.
+- ComfyUI endpoint resolution from the public IP and TCP mapping for container port 8188.
+- ComfyUI `/system_stats` health check.
+- Settings UI for instance ID/API key and asynchronous connection testing.
+- Automated tests for authentication, status validation, port mapping, and health checks.
 
 ### M2 — Single-job generation
 - LTX-2.5 workflow import/validation.
@@ -135,7 +137,7 @@ vidstudio/
 - Retry and job diagnostics.
 
 ### M4 — Packaging and hardening
-- Windows installer.
+- Windows executable.
 - Credential, network, and filesystem tests.
 - Clear connection and generation error messages.
 
