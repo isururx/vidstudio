@@ -1,0 +1,156 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+
+VAST_API_BASE = "https://console.vast.ai/api/v0"
+
+
+class VastAPIError(RuntimeError):
+    """Raised when Vast.ai rejects a request or returns unusable data."""
+
+
+@dataclass(frozen=True)
+class ConnectionResult:
+    instance_id: int
+    instance_status: str
+    public_ip: str
+    comfyui_url: str
+    comfyui_reachable: bool
+    comfyui_message: str
+
+
+def _extract_instance(payload: Any) -> dict[str, Any]:
+    if isinstance(payload, dict):
+        if isinstance(payload.get("instances"), list):
+            rows = payload["instances"]
+            if rows:
+                return rows[0]
+        if isinstance(payload.get("instance"), dict):
+            return payload["instance"]
+        return payload
+    if isinstance(payload, list) and payload and isinstance(payload[0], dict):
+        return payload[0]
+    raise VastAPIError("Vast.ai returned an unexpected instance response.")
+
+
+def _mapped_port(instance: dict[str, Any], internal_port: int) -> int | None:
+    ports = instance.get("ports")
+    key = f"{internal_port}/tcp"
+
+    # Vast.ai commonly represents mappings as {"8188/tcp": [{"HostPort": "..."}]}.
+    if isinstance(ports, dict):
+        entries = ports.get(key) or ports.get(str(internal_port)) or []
+        if isinstance(entries, dict):
+            entries = [entries]
+        if isinstance(entries, list) and entries:
+            first = entries[0]
+            if isinstance(first, dict):
+                value = first.get("HostPort") or first.get("host_port") or first.get("port")
+                if value is not None:
+                    try:
+                        return int(value)
+                    except (TypeError, ValueError):
+                        return None
+
+    # Some API responses expose a flat list of port mapping objects.
+    if isinstance(ports, list):
+        for entry in ports:
+            if not isinstance(entry, dict):
+                continue
+            container = entry.get("PrivatePort") or entry.get("private_port") or entry.get("container_port")
+            protocol = str(entry.get("Type") or entry.get("protocol") or "tcp").lower()
+            if str(container) == str(internal_port) and protocol == "tcp":
+                value = entry.get("PublicPort") or entry.get("public_port") or entry.get("HostPort")
+                try:
+                    return int(value)
+                except (TypeError, ValueError):
+                    return None
+    return None
+
+
+class VastClient:
+    def __init__(self, api_key: str, timeout: float = 15.0) -> None:
+        if not api_key.strip():
+            raise ValueError("Vast.ai API key is required.")
+        self._api_key = api_key.strip()
+        self._timeout = timeout
+
+    def inspect_instance(self, instance_id: int) -> dict[str, Any]:
+        if instance_id <= 0:
+            raise ValueError("Instance ID must be a positive number.")
+
+        try:
+            response = httpx.get(
+                f"{VAST_API_BASE}/instances/{instance_id}/",
+                headers={"Authorization": f"Bearer {self._api_key}"},
+                timeout=self._timeout,
+            )
+        except httpx.HTTPError as exc:
+            raise VastAPIError(f"Could not reach Vast.ai: {exc}") from exc
+
+        if response.status_code in (401, 403):
+            raise VastAPIError("Vast.ai rejected the API key. Check that it is valid.")
+        if response.status_code == 404:
+            raise VastAPIError(f"Vast.ai instance {instance_id} was not found.")
+        if response.is_error:
+            raise VastAPIError(f"Vast.ai returned HTTP {response.status_code}.")
+
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise VastAPIError("Vast.ai returned invalid JSON.") from exc
+        instance = _extract_instance(payload)
+
+        returned_id = instance.get("id")
+        if returned_id is not None and int(returned_id) != instance_id:
+            raise VastAPIError("Vast.ai returned a different instance than requested.")
+        return instance
+
+    def connect(self, instance_id: int, comfyui_port: int = 8188) -> ConnectionResult:
+        instance = self.inspect_instance(instance_id)
+        status = str(
+            instance.get("actual_status")
+            or instance.get("status")
+            or instance.get("cur_state")
+            or "unknown"
+        )
+        normalized_status = status.lower()
+        if normalized_status not in {"running", "loaded"}:
+            raise VastAPIError(
+                f"Instance {instance_id} is not running (reported status: {status})."
+            )
+
+        public_ip = str(instance.get("public_ipaddr") or instance.get("public_ip") or "").strip()
+        if not public_ip:
+            raise VastAPIError(
+                "Vast.ai did not return a public IP address for this instance."
+            )
+
+        public_port = _mapped_port(instance, comfyui_port)
+        if public_port is None:
+            raise VastAPIError(
+                f"No public TCP mapping found for container port {comfyui_port}. "
+                "Expose ComfyUI's port in the Vast.ai instance configuration, then retry."
+            )
+
+        comfyui_url = f"http://{public_ip}:{public_port}"
+        try:
+            health = httpx.get(f"{comfyui_url}/system_stats", timeout=8.0)
+            if health.is_success:
+                return ConnectionResult(
+                    instance_id, status, public_ip, comfyui_url, True,
+                    "ComfyUI is reachable and returned system statistics.",
+                )
+            return ConnectionResult(
+                instance_id, status, public_ip, comfyui_url, False,
+                f"ComfyUI responded with HTTP {health.status_code}.",
+            )
+        except httpx.HTTPError as exc:
+            return ConnectionResult(
+                instance_id, status, public_ip, comfyui_url, False,
+                f"Instance found and port mapped, but ComfyUI did not respond: {exc}",
+            )
