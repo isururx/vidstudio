@@ -30,15 +30,39 @@ There is no hosted backend, Redis, Celery, or cloud storage dependency in V1.
 
 **VidStudio does not create, rent, stop, or destroy Vast.ai instances.**
 
+## Development setup (Windows)
+
+Prerequisites:
+- Node.js 20 LTS or newer
+- Rust stable toolchain
+- Microsoft C++ Build Tools (MSVC)
+- WebView2 Runtime
+
+Install dependencies and run the desktop UI:
+
+```powershell
+cd desktop
+npm install
+npm run tauri dev
+```
+
+The current M0 scaffold provides the desktop shell and UI layout. Vast.ai connection, native folder selection, queue persistence, ComfyUI generation, and playback are not wired yet; those are the next implementation milestones.
+
+To create a Windows installer after implementation:
+
+```powershell
+npm run tauri build
+```
+
 ## Important connection note
 
 Do not assume that the public ComfyUI port is always 8188. Vast.ai may map container port 8188 to a different external host port. The instance must expose ComfyUI's port, and VidStudio will resolve the mapped endpoint from the instance details. SSH connection information is not a ComfyUI API endpoint.
 
-## Development status
+## Development milestones
 
-The desktop architecture and delivery milestones are documented in [docs/architecture.md](docs/architecture.md). Implementation will proceed in milestones:
+See [docs/architecture.md](docs/architecture.md) for the complete architecture and recovery rules.
 
-- M0: Tauri desktop foundation and UI shell
+- M0: Tauri desktop foundation and UI shell — scaffolded
 - M1: secure Vast.ai connection and ComfyUI health check
 - M2: single-job LTX-2.5 generation, download, and playback
 - M3: persistent sequential queue and restart recovery
