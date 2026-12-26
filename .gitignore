@@ -1,0 +1,20 @@
+# Node / Vite
+node_modules/
+dist/
+
+# Tauri / Rust
+target/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# Local databases and generated media
+*.sqlite
+*.sqlite3
+*.db
+outputs/
+generated/
