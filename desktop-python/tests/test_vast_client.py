@@ -1,6 +1,5 @@
 from unittest.mock import Mock, patch
 
-import httpx
 import pytest
 
 from vidstudio.services.vast_client import (
@@ -49,3 +48,41 @@ def test_rejects_non_running_instance(mock_get):
     )
     with pytest.raises(VastAPIError, match="not running"):
         VastClient("key").connect(123)
+
+
+@patch("vidstudio.services.vast_client.httpx.get")
+def test_connect_resolves_public_port_and_checks_comfyui(mock_get):
+    instance_response = Mock(
+        status_code=200,
+        is_error=False,
+        json=lambda: {
+            "id": 123,
+            "actual_status": "running",
+            "public_ipaddr": "203.0.113.10",
+            "ports": {"8188/tcp": [{"HostPort": "32145"}]},
+        },
+    )
+    comfy_response = Mock(status_code=200, is_success=True)
+    mock_get.side_effect = [instance_response, comfy_response]
+
+    result = VastClient("test-key").connect(123)
+
+    assert result.comfyui_url == "http://203.0.113.10:32145"
+    assert result.comfyui_reachable is True
+    assert mock_get.call_args_list[1].args[0] == "http://203.0.113.10:32145/system_stats"
+
+
+@patch("vidstudio.services.vast_client.httpx.get")
+def test_connect_explains_missing_comfyui_port_mapping(mock_get):
+    mock_get.return_value = Mock(
+        status_code=200,
+        is_error=False,
+        json=lambda: {
+            "id": 123,
+            "actual_status": "running",
+            "public_ipaddr": "203.0.113.10",
+            "ports": {"22/tcp": [{"HostPort": "2222"}]},
+        },
+    )
+    with pytest.raises(VastAPIError, match="No public TCP mapping"):
+        VastClient("test-key").connect(123)
