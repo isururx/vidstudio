@@ -25,10 +25,18 @@ class ConnectionResult:
 
 def _extract_instance(payload: Any) -> dict[str, Any]:
     if isinstance(payload, dict):
-        if isinstance(payload.get("instances"), list):
-            rows = payload["instances"]
-            if rows:
-                return rows[0]
+        instances = payload.get("instances")
+        if isinstance(instances, list):
+            if instances and isinstance(instances[0], dict):
+                return instances[0]
+        # The single-instance endpoint can wrap its object as an "instances" dict.
+        # Treating the outer response as the instance loses actual_status/ports.
+        if isinstance(instances, dict):
+            nested = instances.get("instance")
+            if isinstance(nested, dict):
+                return nested
+            if any(key in instances for key in ("actual_status", "cur_state", "status", "id", "ports")):
+                return instances
         if isinstance(payload.get("instance"), dict):
             return payload["instance"]
         return payload
@@ -145,9 +153,21 @@ class VastClient:
                     instance_id, status, public_ip, comfyui_url, True,
                     "ComfyUI is reachable and returned system statistics.",
                 )
+            if health.status_code == 401:
+                message = (
+                    "ComfyUI is running, but the public endpoint is protected by "
+                    "Caddy Basic Authentication (HTTP 401). Configure the Caddy "
+                    "credentials in VidStudio before retrying."
+                )
+            elif health.status_code == 403:
+                message = (
+                    "ComfyUI is running, but the public endpoint denied access "
+                    "(HTTP 403). Check the endpoint authentication or access policy."
+                )
+            else:
+                message = f"ComfyUI responded with HTTP {health.status_code}."
             return ConnectionResult(
-                instance_id, status, public_ip, comfyui_url, False,
-                f"ComfyUI responded with HTTP {health.status_code}.",
+                instance_id, status, public_ip, comfyui_url, False, message,
             )
         except httpx.HTTPError as exc:
             return ConnectionResult(
