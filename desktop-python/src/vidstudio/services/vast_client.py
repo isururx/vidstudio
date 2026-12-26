@@ -147,7 +147,18 @@ class VastClient:
         return instance
 
     def connect(self, instance_id: int, comfyui_port: int = 8188) -> ConnectionResult:
-        instance = self.inspect_instance(instance_id)
+        # Reuse the v1 account-list endpoint that populated the UI picker.
+        # The legacy v0 single-instance response can wrap fields differently,
+        # making a running instance appear to have status 'unknown'.
+        instances = self.list_running_instances()
+        instance = next(
+            (item for item in instances if str(item.get('id')) == str(instance_id)),
+            None,
+        )
+        if instance is None:
+            raise VastAPIError(
+                f'Instance {instance_id} is no longer reported as running. Refresh the instance list.'
+            )
         status = str(
             instance.get("actual_status")
             or instance.get("status")
