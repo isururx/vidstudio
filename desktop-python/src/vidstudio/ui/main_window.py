@@ -168,7 +168,7 @@ class MainWindow(QMainWindow):
             self.api_key_input.setPlaceholderText("Paste your Vast.ai API key")
             self.api_key_input.setEchoMode(QLineEdit.EchoMode.Password)
 
-            saved_key = keyring.get_password(KEYRING_SERVICE, KEYRING_USERNAME)
+            saved_key = self._get_saved_api_key()
             if saved_key:
                 self.api_key_input.setText(saved_key)
 
@@ -214,9 +214,16 @@ class MainWindow(QMainWindow):
         box.addWidget(text)
         return panel
 
+    @staticmethod
+    def _get_saved_api_key() -> str | None:
+        # Credentials are retrieved from the OS store, never from SQLite/QSettings.
+        try:
+            return keyring.get_password(KEYRING_SERVICE, KEYRING_USERNAME)
+        except Exception:
+            return None
+
     def _load_saved_connection(self) -> None:
-        # Credential is retrieved from the OS credential store, never from SQLite/QSettings.
-        saved_key = keyring.get_password(KEYRING_SERVICE, KEYRING_USERNAME)
+        saved_key = self._get_saved_api_key()
         if saved_key:
             self._active_api_key = saved_key
 
