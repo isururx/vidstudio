@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vidstudio"
+version = "0.1.0"
+description = "Windows desktop client for LTX-2.5 generation through ComfyUI on Vast.ai"
+requires-python = ">=3.11"
+dependencies = ["PySide6>=6.8,<7", "httpx>=0.27,<1", "websockets>=13,<16", "keyring>=25,<27", "platformdirs>=4,<5"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<9", "pyinstaller>=6,<7"]
+
+[project.scripts]
+vidstudio = "vidstudio.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
