@@ -86,3 +86,52 @@ def test_connect_explains_missing_comfyui_port_mapping(mock_get):
     )
     with pytest.raises(VastAPIError, match="No public TCP mapping"):
         VastClient("test-key").connect(123)
+
+
+
+@patch("vidstudio.services.vast_client.httpx.get")
+def test_connect_extracts_instance_from_instances_dict_wrapper(mock_get):
+    instance = {
+        "id": 68118785,
+        "actual_status": "running",
+        "cur_state": "running",
+        "public_ipaddr": "194.126.112.19",
+        "ports": {"8188/tcp": [{"HostPort": "17744"}]},
+    }
+    instance_response = Mock(
+        status_code=200,
+        is_error=False,
+        json=lambda: {"instances": instance},
+    )
+    comfy_response = Mock(status_code=200, is_success=True)
+    mock_get.side_effect = [instance_response, comfy_response]
+
+    result = VastClient("test-key").connect(68118785)
+
+    assert result.instance_status == "running"
+    assert result.comfyui_url == "http://194.126.112.19:17744"
+    assert result.comfyui_reachable is True
+
+
+@patch("vidstudio.services.vast_client.httpx.get")
+def test_connect_reports_caddy_basic_auth_requirement(mock_get):
+    instance_response = Mock(
+        status_code=200,
+        is_error=False,
+        json=lambda: {
+            "instances": {
+                "id": 68118785,
+                "actual_status": "running",
+                "public_ipaddr": "194.126.112.19",
+                "ports": {"8188/tcp": [{"HostPort": "17744"}]},
+            }
+        },
+    )
+    comfy_response = Mock(status_code=401, is_success=False)
+    mock_get.side_effect = [instance_response, comfy_response]
+
+    result = VastClient("test-key").connect(68118785)
+
+    assert result.instance_status == "running"
+    assert result.comfyui_reachable is False
+    assert "Caddy Basic Authentication" in result.comfyui_message
