@@ -60,7 +60,7 @@ Do not assume that the public ComfyUI port is always 8188. Vast.ai may map conta
 See [docs/architecture.md](docs/architecture.md) for the detailed lifecycle and recovery rules.
 
 - M0: PySide6 desktop foundation and UI shell — initial scaffold
-- M1: secure Vast.ai connection and ComfyUI health check
+- M1: Vast.ai instance lookup, mapped ComfyUI endpoint discovery, and health check — implemented in the current branch
 - M2: single-job LTX-2.5 generation, download, and playback
 - M3: persistent sequential queue and restart recovery
 - M4: Windows packaging and hardening
