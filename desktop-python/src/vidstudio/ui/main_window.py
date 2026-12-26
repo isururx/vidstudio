@@ -12,6 +12,8 @@ from vidstudio.services.vast_client import ConnectionResult, VastClient, VastAPI
 
 KEYRING_SERVICE = "VidStudio"
 KEYRING_USERNAME = "vast-api-key"
+CADDY_USERNAME_KEY = "caddy-username"
+CADDY_PASSWORD_KEY = "caddy-password"
 
 
 STYLE = """
@@ -37,16 +39,18 @@ class ConnectionWorker(QThread):
     completed = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, api_key: str, instance_id: int | None = None, list_only: bool = False) -> None:
+    def __init__(self, api_key: str, instance_id: int | None = None, list_only: bool = False, caddy_username: str = '', caddy_password: str = '') -> None:
         super().__init__()
         self.instance_id = instance_id
         self.api_key = api_key
         self.list_only = list_only
+        self.caddy_username = caddy_username
+        self.caddy_password = caddy_password
 
     def run(self) -> None:
         try:
             client = VastClient(self.api_key)
-            result = client.list_running_instances() if self.list_only else client.connect(int(self.instance_id))
+            result = client.list_running_instances() if self.list_only else client.connect(int(self.instance_id), caddy_username=self.caddy_username, caddy_password=self.caddy_password)
             self.completed.emit(result)
         except (VastAPIError, ValueError) as exc:
             self.failed.emit(str(exc))
@@ -173,7 +177,19 @@ class MainWindow(QMainWindow):
             form = QFormLayout()
             form.setHorizontalSpacing(20)
             form.setVerticalSpacing(14)
-            form.addRow("Vast.ai API key", self.api_key_input)
+            self.caddy_username_input = QLineEdit()
+            self.caddy_username_input.setPlaceholderText('Caddy username')
+            self.caddy_password_input = QLineEdit()
+            self.caddy_password_input.setPlaceholderText('Caddy password')
+            self.caddy_password_input.setEchoMode(QLineEdit.EchoMode.Password)
+            try:
+                self.caddy_username_input.setText(keyring.get_password(KEYRING_SERVICE, CADDY_USERNAME_KEY) or '')
+                self.caddy_password_input.setText(keyring.get_password(KEYRING_SERVICE, CADDY_PASSWORD_KEY) or '')
+            except Exception:
+                pass
+            form.addRow('Vast.ai API key', self.api_key_input)
+            form.addRow('ComfyUI / Caddy username', self.caddy_username_input)
+            form.addRow('ComfyUI / Caddy password', self.caddy_password_input)
             layout.addLayout(form)
 
             instance_row = QHBoxLayout()
@@ -295,7 +311,7 @@ class MainWindow(QMainWindow):
         self.connect_button.setEnabled(False)
         self.connect_button.setText('Connecting…')
         self.connection_status.setText('Checking selected instance and ComfyUI port mapping…')
-        self._worker = ConnectionWorker(api_key, instance_id=instance_id)
+        self._worker = ConnectionWorker(api_key, instance_id=instance_id, caddy_username=self.caddy_username_input.text().strip(), caddy_password=self.caddy_password_input.text())
         self._worker.completed.connect(self._connection_succeeded)
         self._worker.failed.connect(self._connection_failed)
         self._worker.finished.connect(self._connection_finished)
@@ -304,7 +320,9 @@ class MainWindow(QMainWindow):
     def _connection_succeeded(self, result: ConnectionResult) -> None:
         try:
             keyring.set_password(KEYRING_SERVICE, KEYRING_USERNAME, self._active_api_key)
-            credential_note = "API key saved securely in Windows Credential Manager."
+            keyring.set_password(KEYRING_SERVICE, CADDY_USERNAME_KEY, self.caddy_username_input.text().strip())
+            keyring.set_password(KEYRING_SERVICE, CADDY_PASSWORD_KEY, self.caddy_password_input.text())
+            credential_note = 'API key and Caddy credentials saved securely in Windows Credential Manager.'
         except Exception:
             credential_note = "Connection checked, but Windows Credential Manager could not save the API key."
 
