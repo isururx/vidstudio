@@ -82,11 +82,13 @@ def _mapped_port(instance: dict[str, Any], internal_port: int) -> int | None:
 
 
 class VastClient:
-    def __init__(self, api_key: str, timeout: float = 15.0) -> None:
+    def __init__(self, api_key: str, timeout: float = 15.0, caddy_username: str = '', caddy_password: str = '') -> None:
         if not api_key.strip():
             raise ValueError("Vast.ai API key is required.")
         self._api_key = api_key.strip()
         self._timeout = timeout
+        self._caddy_username = caddy_username
+        self._caddy_password = caddy_password
 
     def list_running_instances(self) -> list[dict[str, Any]]:
         """List account instances through Vast.ai v1 pagination; return running instances only."""
@@ -146,7 +148,7 @@ class VastClient:
             raise VastAPIError("Vast.ai returned a different instance than requested.")
         return instance
 
-    def connect(self, instance_id: int, comfyui_port: int = 8188) -> ConnectionResult:
+    def connect(self, instance_id: int, comfyui_port: int = 8188, caddy_username: str = '', caddy_password: str = '') -> ConnectionResult:
         # Reuse the v1 account-list endpoint that populated the UI picker.
         # The legacy v0 single-instance response can wrap fields differently,
         # making a running instance appear to have status 'unknown'.
@@ -186,7 +188,8 @@ class VastClient:
 
         comfyui_url = f"http://{public_ip}:{public_port}"
         try:
-            health = httpx.get(f"{comfyui_url}/system_stats", timeout=8.0)
+            auth = httpx.BasicAuth(caddy_username, caddy_password) if caddy_username and caddy_password else None
+            health = httpx.get(f"{comfyui_url}/system_stats", auth=auth, timeout=8.0)
             if health.is_success:
                 return ConnectionResult(
                     instance_id, status, public_ip, comfyui_url, True,
