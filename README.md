@@ -1,81 +1,51 @@
 # VidStudio
 
-Personal AI video-generation studio using React/Vite, FastAPI, Vast.ai, ComfyUI and LTX-2.5.
+VidStudio is a Windows desktop client for generating LTX-2.5 videos on a manually provisioned Vast.ai GPU instance.
 
-## Backend setup (Windows PowerShell)
+The desktop app connects to your Vast.ai instance, discovers the exposed ComfyUI endpoint, submits video-generation requests, manages a persistent local queue, downloads completed videos to a folder you choose, and plays them locally.
 
-    cd backend
-    py -3 -m venv .venv
-    .\.venv\Scripts\Activate.ps1
-    python -m pip install --upgrade pip
-    pip install -r requirements.txt
-    Copy-Item .env.example .env
+## V1 architecture
 
-Configure Vast.ai, Cloudflare R2 and Redis values in `backend/.env`. Never commit the real file or share credentials.
+- **Desktop:** Tauri 2
+- **Frontend:** React + TypeScript + Vite
+- **Native services:** Rust
+- **GPU provider:** Vast.ai (user-provisioned instance; no automatic rental or shutdown)
+- **Generation engine:** ComfyUI API + WebSocket
+- **Video model:** LTX-2.5
+- **Queue and job history:** local SQLite database
+- **Credentials:** Windows Credential Manager
+- **Video outputs:** user-selected local folder
 
-Start Redis locally (Docker required):
+There is no hosted backend, Redis, Celery, or cloud storage dependency in V1.
 
-    docker run --name vidstudio-redis -p 6379:6379 -d redis:7-alpine
+## User workflow
 
-Start the API in one terminal:
+1. Provision a Vast.ai instance manually with ComfyUI and the required LTX-2.5 models.
+2. Enter the Vast.ai instance ID and API key in VidStudio.
+3. VidStudio checks the instance and resolves the public ComfyUI endpoint using the exposed container port mapping.
+4. Enter a prompt and generation settings, then submit the job.
+5. VidStudio processes queued jobs sequentially and monitors ComfyUI using WebSocket events plus history polling.
+6. Completed videos are downloaded and verified in the selected local output folder.
+7. Play the video in the built-in library/player.
 
-    uvicorn app.main:app --reload --port 8000
+**VidStudio does not create, rent, stop, or destroy Vast.ai instances.**
 
-Start the Celery worker in a second terminal, from `backend/`:
+## Important connection note
 
-    celery -A app.worker.celery_app:celery_app worker --loglevel=INFO --pool=solo
+Do not assume that the public ComfyUI port is always 8188. Vast.ai may map container port 8188 to a different external host port. The instance must expose ComfyUI's port, and VidStudio will resolve the mapped endpoint from the instance details. SSH connection information is not a ComfyUI API endpoint.
 
-The solo pool is a straightforward Windows development option. For production, run the worker on Linux with a process pool and a managed Redis service.
+## Development status
 
-## Production batch API
+The desktop architecture and delivery milestones are documented in [docs/architecture.md](docs/architecture.md). Implementation will proceed in milestones:
 
-Submit a batch with `POST /api/jobs/batches`:
+- M0: Tauri desktop foundation and UI shell
+- M1: secure Vast.ai connection and ComfyUI health check
+- M2: single-job LTX-2.5 generation, download, and playback
+- M3: persistent sequential queue and restart recovery
+- M4: Windows packaging and hardening
 
-    {
-      "batch_id": "batch-001",
-      "offer_id": 12345,
-      "jobs": [
-        {
-          "job_id": "science-001",
-          "page_id": "science",
-          "payload": {
-            "workflow": {}
-          }
-        }
-      ]
-    }
+## Security
 
-The workflow value must be a valid ComfyUI API-format workflow. Check progress with `GET /api/jobs/batches/batch-001`.
-
-Redis SET-NX submission keys prevent duplicate API submissions for the same batch ID for seven days. Celery uses late acknowledgements, one prefetched task, and worker-loss rejection. GPU session state remains in SQLite; Redis is the queue/result backend.
-
-## GPU and storage safety
-
-- One rented GPU is reused across all jobs in a batch.
-- The selected offer is rechecked against the live marketplace and configured hourly, VRAM, RAM and disk limits.
-- Outputs are uploaded to Cloudflare R2 and verified by object size and SHA-256 metadata.
-- The GPU is destroyed only after all outputs have verified successfully.
-- Generation, download, upload or verification failures preserve the instance ID and do not trigger automatic GPU destruction.
-
-**Important recovery limitation:** automatic Celery retries are disabled. The current SQLite session manager rejects an existing batch ID and cannot resume a partially completed batch. If a worker dies after a GPU is provisioned, inspect the batch record and Vast.ai instance before taking action. Do not resubmit the same batch or destroy the instance until its outputs are accounted for. A dedicated resume/reconciliation implementation is the next safety milestone.
-
-Redis is not the durable source of GPU lifecycle truth; the SQLite session database is. Back up that database and keep it on persistent storage shared by the API and worker. Do not run multiple workers against separate local copies.
-
-## Tests
-
-Run from `backend/`:
-
-    python -m pytest -q
-
-Tests must use mocked Vast.ai, ComfyUI and R2 dependencies. Do not rent a real GPU during development.
-
-## GPU budget
-
-The configured hourly cap is a per-offer guard, not a monthly spend ledger. The USD 15 monthly budget is not yet enforced across all GPU sessions. Do not treat the current queue as a hard monthly budget control.
-
-## Architecture
-
-- `frontend/`: React + Vite dashboard
-- `backend/`: FastAPI API and GPU orchestration
-- `backend/app/worker/`: Celery worker tasks
-- `backend/app/gpu/`: Vast.ai, ComfyUI, media output, R2 and session lifecycle
+- Keep your Vast.ai API key private.
+- Credentials must be stored in Windows Credential Manager, not frontend storage or SQLite.
+- Never commit API keys, instance access tokens, or private workflow assets.
