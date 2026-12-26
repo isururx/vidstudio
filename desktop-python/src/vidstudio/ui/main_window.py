@@ -3,7 +3,7 @@ from __future__ import annotations
 from PySide6.QtCore import QSettings, QThread, Signal, Qt
 from PySide6.QtWidgets import (
     QFrame, QFormLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-    QLineEdit, QMainWindow, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
+    QComboBox, QLineEdit, QMainWindow, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 import keyring
 
@@ -37,14 +37,16 @@ class ConnectionWorker(QThread):
     completed = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, instance_id: int, api_key: str) -> None:
+    def __init__(self, api_key: str, instance_id: int | None = None, list_only: bool = False) -> None:
         super().__init__()
         self.instance_id = instance_id
         self.api_key = api_key
+        self.list_only = list_only
 
     def run(self) -> None:
         try:
-            result = VastClient(self.api_key).connect(self.instance_id)
+            client = VastClient(self.api_key)
+            result = client.list_running_instances() if self.list_only else client.connect(int(self.instance_id))
             self.completed.emit(result)
         except (VastAPIError, ValueError) as exc:
             self.failed.emit(str(exc))
@@ -160,10 +162,6 @@ class MainWindow(QMainWindow):
             layout.addStretch(1)
 
         else:
-            self.instance_id_input = QLineEdit()
-            self.instance_id_input.setPlaceholderText("Your Vast.ai instance ID")
-            self.instance_id_input.setText(str(self.settings.value("vast_instance_id", "")))
-
             self.api_key_input = QLineEdit()
             self.api_key_input.setPlaceholderText("Paste your Vast.ai API key")
             self.api_key_input.setEchoMode(QLineEdit.EchoMode.Password)
@@ -175,12 +173,23 @@ class MainWindow(QMainWindow):
             form = QFormLayout()
             form.setHorizontalSpacing(20)
             form.setVerticalSpacing(14)
-            form.addRow("Instance ID", self.instance_id_input)
             form.addRow("Vast.ai API key", self.api_key_input)
             layout.addLayout(form)
 
-            self.connect_button = QPushButton("Connect and test ComfyUI")
+            instance_row = QHBoxLayout()
+            self.instance_combo = QComboBox()
+            self.instance_combo.setMinimumWidth(360)
+            self.instance_combo.addItem("Find running instances first", None)
+            instance_row.addWidget(self.instance_combo, 1)
+            self.refresh_instances_button = QPushButton("Find running instances")
+            self.refresh_instances_button.setObjectName("Secondary")
+            self.refresh_instances_button.clicked.connect(self._find_running_instances)
+            instance_row.addWidget(self.refresh_instances_button)
+            layout.addLayout(instance_row)
+
+            self.connect_button = QPushButton("Connect to selected instance")
             self.connect_button.clicked.connect(self._connect_vast)
+            self.connect_button.setEnabled(False)
             layout.addWidget(self.connect_button, alignment=Qt.AlignmentFlag.AlignLeft)
 
             self.connection_status = QLabel("Not connected")
@@ -190,7 +199,7 @@ class MainWindow(QMainWindow):
 
             layout.addWidget(self._panel(
                 "HOW CONNECTION WORKS",
-                "VidStudio checks your instance through the Vast.ai API, finds the public TCP mapping for container port 8188, and tests ComfyUI at /system_stats. It never rents, stops or destroys instances.",
+                "VidStudio lists your running Vast.ai instances using the account instances API. Select your ComfyUI instance to connect. It never rents, starts, stops or destroys instances.",
             ))
             layout.addStretch(1)
 
@@ -227,31 +236,66 @@ class MainWindow(QMainWindow):
         if saved_key:
             self._active_api_key = saved_key
 
-    def _connect_vast(self) -> None:
-        raw_id = self.instance_id_input.text().strip()
+    def _find_running_instances(self) -> None:
         api_key = self.api_key_input.text().strip()
-        try:
-            instance_id = int(raw_id)
-            if instance_id <= 0:
-                raise ValueError
-        except ValueError:
-            self.connection_status.setText("Enter a valid positive numeric instance ID.")
-            return
-
         if not api_key:
-            self.connection_status.setText("Enter your Vast.ai API key.")
+            self.connection_status.setText('Enter your Vast.ai API key first.')
             return
-
         if self._worker and self._worker.isRunning():
             return
-
-        self.settings.setValue("vast_instance_id", str(instance_id))
         self._active_api_key = api_key
-        self.connect_button.setEnabled(False)
-        self.connect_button.setText("Connecting…")
-        self.connection_status.setText("Checking Vast.ai instance and ComfyUI port mapping…")
+        self.refresh_instances_button.setEnabled(False)
+        self.refresh_instances_button.setText('Searching…')
+        self.connection_status.setText('Finding running instances in your Vast.ai account…')
+        self._worker = ConnectionWorker(api_key, list_only=True)
+        self._worker.completed.connect(self._running_instances_found)
+        self._worker.failed.connect(self._connection_failed)
+        self._worker.finished.connect(self._connection_finished)
+        self._worker.start()
 
-        self._worker = ConnectionWorker(instance_id, api_key)
+    def _running_instances_found(self, instances: list[dict]) -> None:
+        self.instance_combo.clear()
+        for instance in instances:
+            instance_id = instance.get('id')
+            if instance_id is None:
+                continue
+            label = str(instance.get('label') or instance.get('machine_name') or 'Vast.ai instance')
+            gpu = str(instance.get('gpu_name') or '')
+            status = str(instance.get('actual_status') or instance.get('cur_state') or 'running')
+            description = f'{label} · ID {instance_id}'
+            if gpu:
+                description += f' · {gpu}'
+            description += f' · {status}'
+            self.instance_combo.addItem(description, int(instance_id))
+        if self.instance_combo.count():
+            self.connect_button.setEnabled(True)
+            self.connection_status.setText(f'Found {self.instance_combo.count()} running instance(s). Select your ComfyUI instance.')
+        else:
+            self.connect_button.setEnabled(False)
+            self.instance_combo.addItem('No running instances found', None)
+            self.connection_status.setText('No running Vast.ai instances found. Start one in Vast.ai and refresh.')
+        try:
+            keyring.set_password(KEYRING_SERVICE, KEYRING_USERNAME, self._active_api_key)
+        except Exception:
+            pass
+
+    def _connect_vast(self) -> None:
+        instance_id = self.instance_combo.currentData()
+        api_key = self.api_key_input.text().strip()
+        if not instance_id:
+            self.connection_status.setText('Find and select a running instance first.')
+            return
+        if not api_key:
+            self.connection_status.setText('Enter your Vast.ai API key.')
+            return
+        if self._worker and self._worker.isRunning():
+            return
+        self._active_api_key = api_key
+        self.settings.setValue('vast_instance_id', str(instance_id))
+        self.connect_button.setEnabled(False)
+        self.connect_button.setText('Connecting…')
+        self.connection_status.setText('Checking selected instance and ComfyUI port mapping…')
+        self._worker = ConnectionWorker(api_key, instance_id=instance_id)
         self._worker.completed.connect(self._connection_succeeded)
         self._worker.failed.connect(self._connection_failed)
         self._worker.finished.connect(self._connection_finished)
@@ -287,6 +331,8 @@ class MainWindow(QMainWindow):
         self.dashboard_connection.findChildren(QLabel)[1].setText("Not connected")
 
     def _connection_finished(self) -> None:
-        self.connect_button.setEnabled(True)
-        self.connect_button.setText("Connect and test ComfyUI")
+        self.connect_button.setEnabled(self.instance_combo.currentData() is not None)
+        self.connect_button.setText("Connect to selected instance")
+        self.refresh_instances_button.setEnabled(True)
+        self.refresh_instances_button.setText("Find running instances")
         self._worker = None
