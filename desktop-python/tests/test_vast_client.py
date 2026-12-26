@@ -44,9 +44,9 @@ def test_rejects_non_running_instance(mock_get):
     mock_get.return_value = Mock(
         status_code=200,
         is_error=False,
-        json=lambda: {"id": 123, "actual_status": "stopped"},
+        json=lambda: {"instances": [{"id": 123, "actual_status": "stopped"}], "next_token": None},
     )
-    with pytest.raises(VastAPIError, match="not running"):
+    with pytest.raises(VastAPIError, match="no longer reported as running"):
         VastClient("key").connect(123)
 
 
@@ -101,7 +101,7 @@ def test_connect_extracts_instance_from_instances_dict_wrapper(mock_get):
     instance_response = Mock(
         status_code=200,
         is_error=False,
-        json=lambda: {"instances": instance},
+        json=lambda: {"instances": [instance], "next_token": None},
     )
     comfy_response = Mock(status_code=200, is_success=True)
     mock_get.side_effect = [instance_response, comfy_response]
