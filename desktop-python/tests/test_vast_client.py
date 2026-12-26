@@ -166,3 +166,25 @@ def test_lists_running_instances_using_paginated_v1_api(mock_get):
     assert mock_get.call_args_list[0].args[0].endswith("/api/v1/instances/")
     assert mock_get.call_args_list[1].kwargs["params"]["after_token"] == "page-two"
     assert mock_get.call_args_list[0].kwargs["headers"]["Authorization"] == "Bearer test-key"
+
+@patch('vidstudio.services.vast_client.httpx.get')
+def test_connect_sends_caddy_basic_auth_when_credentials_are_supplied(mock_get):
+    instance_response = Mock(status_code=200, is_error=False, json=lambda: {
+        'instances': [{
+            'id': 68118785,
+            'actual_status': 'running',
+            'public_ipaddr': '194.126.112.19',
+            'ports': {'8188/tcp': [{'HostPort': '17744'}]},
+        }],
+        'next_token': None,
+    })
+    comfy_response = Mock(status_code=200, is_success=True)
+    mock_get.side_effect = [instance_response, comfy_response]
+
+    result = VastClient('test-key').connect(
+        68118785, caddy_username='vidstudio', caddy_password='secret'
+    )
+
+    assert result.comfyui_reachable is True
+    auth = mock_get.call_args_list[1].kwargs['auth']
+    assert auth == ('vidstudio', 'secret') or getattr(auth, '_auth', None) == b'vidstudio:secret'
