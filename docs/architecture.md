@@ -117,10 +117,12 @@ vidstudio/
 - Python dependency/project configuration.
 
 ### M1 — Vast.ai connection
-- Secure API-key storage.
-- Instance lookup and state validation.
-- ComfyUI endpoint resolution from port mappings.
-- ComfyUI health check.
+- Secure API-key storage through Windows Credential Manager (`keyring`).
+- Instance lookup and running-state validation using Bearer authentication.
+- ComfyUI endpoint resolution from the public IP and TCP mapping for container port 8188.
+- ComfyUI `/system_stats` health check.
+- Settings UI for instance ID/API key and asynchronous connection testing.
+- Automated tests for authentication, status validation, port mapping, and health checks.
 
 ### M2 — Single-job generation
 - LTX-2.5 workflow import/validation.
