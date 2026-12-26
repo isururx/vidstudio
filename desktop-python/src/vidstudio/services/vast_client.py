@@ -7,6 +7,7 @@ import httpx
 
 
 VAST_API_BASE = "https://console.vast.ai/api/v0"
+VAST_API_V1_BASE = "https://console.vast.ai/api/v1"
 
 
 class VastAPIError(RuntimeError):
@@ -87,6 +88,33 @@ class VastClient:
         self._api_key = api_key.strip()
         self._timeout = timeout
 
+    def list_running_instances(self) -> list[dict[str, Any]]:
+        """List account instances through Vast.ai v1 pagination; return running instances only."""
+        rows: list[dict[str, Any]] = []
+        params: dict[str, Any] = {"limit": 25}
+        headers = {"Authorization": f"Bearer {self._api_key}"}
+        while True:
+            try:
+                response = httpx.get(f"{VAST_API_V1_BASE}/instances/", headers=headers, params=params, timeout=self._timeout)
+            except httpx.HTTPError as exc:
+                raise VastAPIError(f"Could not list Vast.ai instances: {exc}") from exc
+            if response.status_code in (401, 403):
+                raise VastAPIError("Vast.ai rejected the API key. Check that it is valid.")
+            if response.is_error:
+                raise VastAPIError(f"Vast.ai instance listing returned HTTP {response.status_code}.")
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise VastAPIError("Vast.ai returned invalid JSON while listing instances.") from exc
+            page = payload.get("instances") if isinstance(payload, dict) else None
+            if not isinstance(page, list):
+                raise VastAPIError("Vast.ai returned an unexpected instance-list response.")
+            rows.extend(item for item in page if isinstance(item, dict))
+            next_token = payload.get("next_token")
+            if not next_token:
+                break
+            params["after_token"] = next_token
+        return [item for item in rows if str(item.get("actual_status") or item.get("cur_state") or item.get("status") or "").strip().lower() in {"running", "loaded"}]
     def inspect_instance(self, instance_id: int) -> dict[str, Any]:
         if instance_id <= 0:
             raise ValueError("Instance ID must be a positive number.")
